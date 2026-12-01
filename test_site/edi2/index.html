@@ -217,22 +217,14 @@ function viewIspHome() {
     '<h3>支払</h3><ul><li><a class="polink">支払</a></li></ul>' +
     '</div></div></div>';
   bindHome();
-  document.getElementById('POS_ORDERS').addEventListener('click', viewHattyuTab);
+  // 上のタブの「発注」も、右側の「発注」も、直接発注一覧へ入る（実サイトで確かめた）
+  document.getElementById('POS_ORDERS').addEventListener('click', viewPoList);
   document.getElementById('POS_SHIPMENTS').addEventListener('click', viewNounyuTab);
   // 右側の「注文」の「発注」からも発注一覧へ入れる（実サイトと同じく、上のタブからでも右側からでも入れる）
   var sideLinks = document.querySelectorAll('.side a');
   for (var i = 0; i < sideLinks.length; i++) {
     if (sideLinks[i].textContent === '発注') { sideLinks[i].addEventListener('click', viewPoList); }
   }
-}
-
-function viewHattyuTab() {
-  app.innerHTML = header('iSupplier Portal') +
-    '<div class="tabs"><a>仕入先ホーム</a><a><b>発注</b></a><a>納入</a><a>財務</a><a>管理</a></div>' +
-    '<div class="tabs"><a id="POS_PURCHASE_ORDERS">発注</a><a>購買履歴</a></div>' +
-    '<div class="main"><p>サブタブ「発注」をクリックして発注一覧へ。</p></div>';
-  bindHome();
-  document.getElementById('POS_PURCHASE_ORDERS').addEventListener('click', viewPoList);
 }
 
 /* 受理済みにした発注番号を覚えておく。実サイトと同じく、受理したあとに
@@ -258,7 +250,7 @@ function poHead(sel) {
 function viewPoList() {
   app.innerHTML = header('iSupplier Portal') +
     '<div class="tabs"><a>仕入先ホーム</a><a><b>発注</b></a><a>納入</a><a>財務</a><a>管理</a></div>' +
-    '<div class="subtabs"><a><b>発注</b></a><a>購買履歴</a></div>' +
+    '<div class="subtabs"><a id="POS_PURCHASE_ORDERS"><b>発注</b></a><a>購買履歴</a></div>' +
     '<div class="crumb">仕入先ホーム &gt;</div>' +
     '<div class="main"><div class="secthead"><h2>発注</h2>' +
     '<button class="allbtn">エクスポート</button></div>' +
@@ -273,6 +265,8 @@ function viewPoList() {
     '<p class="note">練習では「拡張検索」から発注番号で 1 件に絞ります。</p></div>';
   bindHome();
   document.getElementById('SrchBtn').addEventListener('click', viewAdvSearch);
+  // サブタブの「発注」を押しても発注一覧のまま（前の録画はタブのあとにこれを押している）
+  document.getElementById('POS_PURCHASE_ORDERS').addEventListener('click', viewPoList);
 }
 
 function viewAdvSearch() {
