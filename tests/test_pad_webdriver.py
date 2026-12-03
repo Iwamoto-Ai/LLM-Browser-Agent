@@ -1275,8 +1275,8 @@ def _xlsx_robin(tmp_path, details=r"C:\temp\edi2_batch.xlsx", **kw):
 
 
 def test_xlsx_details_reads_sheet_and_makes_result_excel(tmp_path):
-    """明細が .xlsx なら「明細」シートを中身の型のまま読み、最後に見る用の xlsx を作る。"""
-    txt = _xlsx_robin(tmp_path)
+    """明細が .xlsx なら「明細」シートを中身の型のまま読み、選んだときは最後に見る用の xlsx を作る。"""
+    txt = _xlsx_robin(tmp_path, result_xlsx=True)
     lines = [ln.strip() for ln in txt.split("\n")]
     assert "SET DetailsXlsx TO True" in lines
     assert "SET DetailsXlsx TO False" in lines          # 再実行は結果 CSV を読む
@@ -1304,6 +1304,18 @@ def test_xlsx_details_reads_sheet_and_makes_result_excel(tmp_path):
 def test_csv_details_have_no_excel_actions(tmp_path):
     """CSV の明細や、前のバッチの結果を読むときは Excel を使わない。"""
     assert "Excel." not in _xlsx_robin(tmp_path, details=r"C:\temp\d.csv")
+    # 結果の Excel は既定では作らない（再実行も次のフローも結果 CSV だけを読む）。
+    # 明細の読み込みは Excel のまま
+    plain = _xlsx_robin(tmp_path)
+    assert "結果を Excel にする" not in plain and "%XlsNote%" not in plain and "XlsNote" not in plain
+    assert "SET DetailsXlsx TO True" in plain and pad._lint_robin(plain.split("\n"), log=lambda *_: None) == []
+    # バッチ定義の options.resultXlsx でも作る。読み解くと戻る
+    b = load_recording(_RICH)
+    b["options"]["resultXlsx"] = True
+    out = pad.write_robin(b, r"C:\temp\edi2_batch.xlsx", "番号", str(tmp_path / "y.robin.txt"))
+    made = open(out, encoding="utf-8").read()
+    assert "# ================= 結果を Excel にする =================" in made
+    assert pad.parse_robin(made.split("\n# ---------- 元のバッチ定義")[0])[0]["options"]["resultXlsx"] is True
     assert "Excel." not in _xlsx_robin(tmp_path, details_from_result=True)
 
 

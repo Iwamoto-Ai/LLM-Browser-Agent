@@ -161,8 +161,12 @@
     <input type="text" id="detailsName" value="" placeholder="例: 明細_EDI_A.xlsx">
     <span class="hint">BaseDir に置く明細の名前。.csv か .xlsx。BaseDir の下のフォルダなら 明細\明細_EDI_A.xlsx</span>
     <div class="warn" id="detailsNameWarn" hidden></div></div>
-  <div class="hint">.xlsx は「明細」シートの 1 行目を列名として読み、最後に結果を見る用の Excel
-     （pad_result_日時.xlsx）も作ります。明細の入れ物は、変換したあと「明細テンプレート（Excel）を保存」で作れます。</div>
+  <div class="hint">.xlsx は「明細」シートの 1 行目を列名として読みます。
+     明細の入れ物は、変換したあと「明細テンプレート（Excel）を保存」で作れます。</div>
+  <div><label for="resultXlsx">結果の Excel</label>
+    <label class="inline"><input type="checkbox" id="resultXlsx">
+      結果を見る用の Excel（pad_result_日時.xlsx）も作る（明細が .xlsx のとき）</label>
+    <span class="hint">既定はオフ。再実行も次のフローも結果 CSV だけを読むので、作らなくても困らない。作らなければ終わりも速い</span></div>
   <div><label for="idcol">ID 列 (--id-column)</label>
     <input type="text" id="idcol" value=""> <span class="hint" id="idcolHint">上の「明細ファイルを選ぶ」で選べば先頭列が自動で入ります</span></div>
   <div><label for="detailsFromResult">明細の読み込み元</label>
@@ -1760,7 +1764,7 @@ function batchToSteps(batch) {
 var BATCH_OPTION_KEYS = ["idCol", "browser", "shotName", "detailsName", "downloadFolder",
                          "winW", "winH",
                          "detailsFromResult", "stepWait", "preferClickable",
-                         "blurAfterFill", "waitIdle", "shotFromKeys", "autoColumns"];
+                         "blurAfterFill", "waitIdle", "shotFromKeys", "autoColumns", "resultXlsx"];
 
 // バッチ定義から設定を読む。無ければ空。
 function batchOptions(batch) {
@@ -2477,6 +2481,9 @@ function parseRobin(text) {
   if (jsHead.indexOf("PREFER = false") >= 0) { opts.preferClickable = false; }
   if (jsHead.indexOf("BLUR = false") >= 0) { opts.blurAfterFill = false; }
   if (lines.some(function (l) { return startsWith(l, "# 画面が落ち着くまで待つ"); })) { opts.waitIdle = true; }
+  if (lines.some(function (l) { return startsWith(l, "# ================= 結果を Excel にする"); })) {
+    opts.resultXlsx = true;
+  }
 
   // ---- setup
   var s0 = find(function (l) { return startsWith(l, "# ================= セットアップ"); });
@@ -4301,7 +4308,10 @@ function buildRobin(batch, opt) {
     A("");
   }
 
-  if (xlsx) { L = L.concat(robinResultXlsx(6 + caps.length)); }
+  // 結果を見る用の Excel は、明細が Excel で、フローの設定で選んだときだけ作る（既定は作らない）
+  var resultXlsx = opt.resultXlsx === undefined ? !!(batch.options && batch.options.resultXlsx) : !!opt.resultXlsx;
+  var makeXls = !!(xlsx && resultXlsx);
+  if (makeXls) { L = L.concat(robinResultXlsx(6 + caps.length)); }
   A("# ================= 後片付け =================");
   A("# セッションを張れなかったときは QuitUrl が無いので投げない。");
   A("IF SessionOk THEN");
@@ -4311,7 +4321,7 @@ function buildRobin(batch, opt) {
   A("IF Halt = False THEN");
   A("    Display.ShowMessageDialog.ShowMessage Title: $'''完了''' " +
     "Message: $'''成功 %OkCount% / 失敗 %NgCount% / スキップ %SkipCount%（上限 %MaxItems% 件）  結果CSV: %ResultFile%" +
-    (xlsx ? "%XlsNote%" : "") + "''' " +
+    (makeXls ? "%XlsNote%" : "") + "''' " +
     "Icon: Display.Icon.Information Buttons: Display.Buttons.OK " +
     "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> Btn");
   A("END");
@@ -4631,8 +4641,9 @@ root.PadConvert = {
     if (o.idCol && $("idcol")) { $("idcol").value = o.idCol; }
     if (o.browser && $("browser")) { $("browser").value = o.browser; }
     if (o.shotName && $("shotName")) { $("shotName").value = o.shotName; }
-    // 明細の読み込み元も読み込んだフローのもの（入っていなければ普段の明細）
+    // 明細の読み込み元・結果の Excel も読み込んだフローのもの（入っていなければオフ）
     if ($("detailsFromResult")) { $("detailsFromResult").checked = !!o.detailsFromResult; }
+    if ($("resultXlsx")) { $("resultXlsx").checked = !!o.resultXlsx; }
     if (o.stepWait !== undefined && $("stepWait")) { $("stepWait").value = o.stepWait; }
     SITE_CHECKS.forEach(function (k) {
       if (o[k] !== undefined && $(k)) { $(k).checked = !!o[k]; }
@@ -4670,7 +4681,8 @@ root.PadConvert = {
       blurAfterFill: $("blurAfterFill") ? $("blurAfterFill").checked : true,
       waitIdle: $("waitIdle") ? $("waitIdle").checked : false,
       shotFromKeys: $("shotFromKeys") ? $("shotFromKeys").checked : true,
-      autoColumns: $("autoColumns") ? $("autoColumns").checked : true
+      autoColumns: $("autoColumns") ? $("autoColumns").checked : true,
+      resultXlsx: $("resultXlsx") ? $("resultXlsx").checked : false
     };
   }
 
@@ -5098,7 +5110,12 @@ root.PadConvert = {
     drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove("on"); });
   });
   drop.addEventListener("drop", function (e) {
-    if (e.dataTransfer.files[0]) { takeBatch(e.dataTransfer.files[0]); }
+    if (e.dataTransfer.files[0]) {
+      // 「ファイルを選択」の欄にも入れて、名前を出す（入れないと「ファイルが選択されていません」のまま）。
+      // 代入では change は起きないので、読み込みは下で 1 回だけ行う
+      try { $("batchFile").files = e.dataTransfer.files; } catch (err) { /* 古いブラウザーは名前が出ないだけ */ }
+      takeBatch(e.dataTransfer.files[0]);
+    }
   });
   drop.addEventListener("click", function () { $("batchFile").click(); });
 
@@ -5236,6 +5253,7 @@ root.PadConvert = {
         proxy: $("proxy").value.trim(),
         autoDriver: $("autodrv").checked,
         showDriverInfo: $("showDrvInfo").checked,
+        resultXlsx: $("resultXlsx").checked,
         proxyAuto: $("proxyAuto").checked,
         stepWait: $("stepWait").value,
         preferClickable: $("preferClickable").checked,
@@ -5302,6 +5320,7 @@ root.PadConvert = {
     $("detailsName").value = ""; $("downloadFolder").value = "";
     $("detailsNameWarn").hidden = true; $("downloadFolderWarn").hidden = true;
     $("detailsFromResult").checked = false; syncFromResult();
+    $("resultXlsx").checked = false;
     show("ok", "最初からやり直せます。PAD 実行 PC の設定はそのまま残してあります。");
   });
   $("save").addEventListener("click", function () { saveText(result.robin, "pad_flow.robin.txt"); });

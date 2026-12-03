@@ -639,7 +639,7 @@ Python も実行ファイルも要らない。ファイルを 1 つ持ってい�
   ⑤ PAD で新規フロー（Power Fx は無効のまま）→ キャンバスに Ctrl+V
   ⑥ MaxItems = 1 で試走 → 目で確認 → 正常動作が確認できたらデータ数に増やして本番実行
   ⑦ C:\temp に出力: エビデンスPNG / pad_result.csv / pad_progress.log
-     （明細が Excel のときは、見る用の pad_result_日時.xlsx も）
+     （明細が Excel で「結果の Excel」をオンにしたときは、見る用の pad_result_日時.xlsx も）
 ```
 
 <sub>③は上級者向けに Python 版 `pad_webdriver_ref.py` もある（出力は 1 文字まで同じ）。
@@ -682,7 +682,7 @@ python pad_webdriver_ref.py --batch recordings/edi2_practice_batch.json `
 | 手動ログイン（既定） | 人が手でログインし、**繰り返しの起点画面まで進んでから**[OK]。PAD はパスワードを一度も受け取らない |
 | プロキシ切り替え | `UseProxy` の True / False で直結と社内プロキシ経由を行き来できる |
 | セットアップ失敗の検知 | ログインや起点への移動に失敗したら、明細を 1 件も流さず中止。**中止した理由**をダイアログとログに出す |
-| 明細は CSV / Excel | `--details` を `.xlsx` にすると「明細」シートを読む（番号・日付を崩さない読み方で）。最後に結果を見る用の Excel も作る。ブラウザ版の「明細テンプレート（Excel）を保存」で入れ物を作れる |
+| 明細は CSV / Excel | `--details` を `.xlsx` にすると「明細」シートを読む（番号・日付を崩さない読み方で）。選べば、最後に結果を見る用の Excel も作る（既定は作らない）。ブラウザ版の「明細テンプレート（Excel）を保存」で入れ物を作れる |
 | 件数制限 / skip 列 | `MaxItems` で試走。skip 列の行は飛ばす。打ち切った行は「未実行」として記録 |
 | 失敗後の復帰 | `recover` を次の件の前に実行し、**1 件の失敗が全件に連鎖しない** |
 | 失敗時エビデンス | `fail__<ID>__<業務キー>__日時.png` を保存 |
@@ -734,6 +734,7 @@ python pad_webdriver_ref.py --batch recordings/edi2_practice_batch.json `
 `file:///…` で開いて PAD の練習台にできるので、実行環境でも予行演習ができる。
 フレームに分かれた練習サイト `test_site/edi/index.html`（EDI1 型）も、`file:///…` のまま PAD で動く
 （開くページが `file:` のときだけ、Robin がブラウザーをファイルどうしの行き来を許して起動する）。
+配りやすい **1 ファイル版 `test_site/edi1/index.html`**（同じ画面・同じ要素 ID、カレンダーなし）もある。
 
 
 
