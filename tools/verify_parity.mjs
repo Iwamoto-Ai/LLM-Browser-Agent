@@ -97,10 +97,13 @@ const cases = [
     label: "フローの設定をバッチ定義から（明細ファイル名・ダウンロードのフォルダ名・ID 列）" },
   { batch: SITE_BATCH, idCol: "プロジェクト番号",
     details: "C:\\temp\\edi2_batch.csv", browser: "edge", label: "options のサイトの設定" },
-  // 明細が Excel のとき（「明細」シートを読み、最後に結果の Excel を作る）。
+  // 明細が Excel のとき（「明細」シートを読む。結果の Excel は選んだときだけ作る）。
   // パスは PC に無い場所にする（あると Python 版が中身を読みに行き、openpyxl の有無に左右される）
   { batch: "tests/fixtures/robin_parse_rich_batch.json", idCol: "番号",
     details: "C:\\parity_no_such_dir\\edi2_batch.xlsx", browser: "edge", label: "明細が Excel" },
+  { batch: "tests/fixtures/robin_parse_rich_batch.json", idCol: "番号",
+    details: "C:\\parity_no_such_dir\\edi2_batch.xlsx", browser: "edge",
+    py: ["--result-xlsx"], js: { resultXlsx: true }, label: "明細が Excel・結果の Excel も作る" },
 ];
 
 let ng = 0;

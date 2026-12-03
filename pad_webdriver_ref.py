@@ -1935,6 +1935,8 @@ def parse_robin(text: str):
         opts["blurAfterFill"] = False
     if any(ln.startswith("# 画面が落ち着くまで待つ") for ln in lines):
         opts["waitIdle"] = True
+    if any(ln.startswith("# ================= 結果を Excel にする") for ln in lines):
+        opts["resultXlsx"] = True
 
     # ---- setup
     s0 = find(lambda ln: ln.startswith("# ================= セットアップ"))
@@ -2613,7 +2615,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
                 prefer_clickable=None,
                 blur_after_fill=None,
                 wait_idle=None,
-                show_driver_info: bool = True) -> str:
+                show_driver_info: bool = True,
+                result_xlsx=None) -> str:
     """PAD に貼り付けられる Robin コードを生成する。
 
     PAD のフローデザイナーはアクションのコピー＆ペーストにテキスト（Robin）を使うため、
@@ -3618,7 +3621,12 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         _GEN["frame"] = None
         A("")
 
-    if xlsx:
+    # 結果を見る用の Excel は、明細が Excel で、フローの設定で選んだときだけ作る（既定は作らない）。
+    # 再実行も次のフローも結果 CSV だけを読むので、無くても仕組みは困らない。作らなければ終わりも速い
+    if result_xlsx is None:
+        result_xlsx = bool(((batch or {}).get("options") or {}).get("resultXlsx"))
+    make_xls = bool(xlsx and result_xlsx)
+    if make_xls:
         L.extend(_robin_result_xlsx(6 + len(caps)))
     A("# ================= 後片付け =================")
     A("# セッションを張れなかったときは QuitUrl が無いので投げない。")
@@ -3630,7 +3638,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A("    Display.ShowMessageDialog.ShowMessage Title: $'''完了''' "
       "Message: $'''成功 %OkCount% / 失敗 %NgCount% / スキップ %SkipCount%"
       "（上限 %MaxItems% 件）  結果CSV: %ResultFile%" +
-      ("%XlsNote%" if xlsx else "") + "''' "
+      ("%XlsNote%" if make_xls else "") + "''' "
       "Icon: Display.Icon.Information Buttons: Display.Buttons.OK "
       "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> Btn")
     A("END")
@@ -3924,6 +3932,9 @@ def main() -> None:
                         "ログを拾って付け替えてしまうので、専用のフォルダにする")
     p.add_argument("--auto-driver", action=argparse.BooleanOptionalAction, default=True,
                    help="ドライバーを自動取得する（既定オン。外すときは --no-auto-driver）")
+    p.add_argument("--result-xlsx", action=argparse.BooleanOptionalAction, default=None,
+                   help="明細が .xlsx のとき、結果を見る用の pad_result_日時.xlsx も作る"
+                        "（既定はバッチ定義の options.resultXlsx、無ければ作らない）")
     p.add_argument("--show-driver-info", action=argparse.BooleanOptionalAction, default=True,
                    help="起動時にドライバー確認のダイアログを出す（既定オン。外すときは "
                         "--no-show-driver-info。バージョンが合わないときと失敗したときは必ず出る）")
@@ -4031,7 +4042,8 @@ def main() -> None:
                           prefer_clickable=args.prefer_clickable,
                           blur_after_fill=args.blur_after_fill,
                           wait_idle=args.wait_idle,
-                          show_driver_info=args.show_driver_info)
+                          show_driver_info=args.show_driver_info,
+                          result_xlsx=args.result_xlsx)
         js_out = out[:-len(".robin.txt")] + ".jsact.js" if out.endswith(".robin.txt") \
             else os.path.splitext(out)[0] + ".jsact.js"
         print(f"📄 PAD 用 Robin コード: {out}")
