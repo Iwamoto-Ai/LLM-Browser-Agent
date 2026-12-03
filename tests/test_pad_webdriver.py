@@ -377,21 +377,27 @@ def _session_body_variants(txt):
     proxy_idx = [i for i, s in enumerate(lit) if "proxyType" in s]
     assert len(proxy_idx) == 1, lit
     pi = proxy_idx[0]
+    # 開くページが file: のときだけ入る起動の指定（SET FileArgs TO の空でないほう）
+    fa = [_re.match("SET FileArgs TO " + chr(92) + "$" + q3 + "(.*)" + q3 + "$", ln.strip()).group(1)
+          for ln in txt.splitlines() if ln.strip().startswith("SET FileArgs TO")]
+    file_args = next(x for x in fa if x)
     out = {}
     for name in ("MicrosoftEdge", "chrome"):
         pref_key = "goog:chromeOptions" if name == "chrome" else "ms:edgeOptions"
         for use_proxy in (False, True):
-            body = ""
-            for i, s in enumerate(lit):
-                if i == pi and not use_proxy:
-                    continue
-                s = (s.replace("%BrowserName%", name)
-                      .replace("%ProxyAddr%", "p.example.com:8080")
-                      .replace("%PrefKey%", pref_key)
-                      .replace("%DlDirJson%", "C:" + chr(92) * 2 + "t"))
-                body = (s.replace("%SessionBody%", body)
-                        if "%SessionBody%" in s else body + s)
-            out[(name, use_proxy)] = json.loads(body)
+            for use_file in (False, True):
+                body = ""
+                for i, s in enumerate(lit):
+                    if i == pi and not use_proxy:
+                        continue
+                    s = (s.replace("%BrowserName%", name)
+                          .replace("%ProxyAddr%", "p.example.com:8080")
+                          .replace("%PrefKey%", pref_key)
+                          .replace("%FileArgs%", file_args if use_file else "")
+                          .replace("%DlDirJson%", "C:" + chr(92) * 2 + "t"))
+                    body = (s.replace("%SessionBody%", body)
+                            if "%SessionBody%" in s else body + s)
+                out[(name, use_proxy, use_file)] = json.loads(body)
     return out
 
 
@@ -402,11 +408,20 @@ def test_session_body_valid_for_every_browser_and_proxy_combo(tmp_path):
     out = pad.write_robin(batch, r"C:\t\d.csv", "プロジェクト番号",
                           str(tmp_path / "f.robin.txt"), r"C:\t\drv.exe", r"C:\t",
                           proxy="p.example.com:8080")
-    variants = _session_body_variants(open(out, encoding="utf-8").read())
-    for (name, use_proxy), obj in variants.items():
+    txt = open(out, encoding="utf-8").read()
+    variants = _session_body_variants(txt)
+    for (name, use_proxy, use_file), obj in variants.items():
         match = obj["capabilities"]["alwaysMatch"]
         assert match["browserName"] == name
         assert ("proxy" in match) is use_proxy
+        opts = match["goog:chromeOptions" if name == "chrome" else "ms:edgeOptions"]
+        assert opts["prefs"]["download.prompt_for_download"] is False
+        # 開くページが file: のときだけ、ファイルどうしの行き来を許して起動する（練習サイト EDI1 のフレーム）
+        assert (opts.get("args") == ["--allow-file-access-from-files"]) is use_file
+    lines = [ln.strip() for ln in txt.splitlines()]
+    k = lines.index("IF UrlNoFile <> TargetUrl THEN")
+    assert lines[k - 1].startswith("Text.Replace.ReplaceText Text: TargetUrl TextToFind: $'''file:'''")
+    assert lines.index("SET TargetUrl TO $'''http://localhost:8000/edi2/index.html'''") < k
 
 
 def test_robin_browser_switch(tmp_path):
