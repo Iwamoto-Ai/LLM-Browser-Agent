@@ -3086,7 +3086,19 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
       ', "download.prompt_for_download": false'
       ', "plugins.always_open_pdf_externally": true' + Q_)
     A('SET SessionBody TO $' + Q_ + '%SessionBody%, "profile": '
-      '{"default_content_setting_values": {"automatic_downloads": 1}}}}' + Q_)
+      '{"default_content_setting_values": {"automatic_downloads": 1}}}' + Q_)
+    A("# 開くページが file: のとき（練習サイトをファイルのまま開くとき）だけ、ファイルどうしの")
+    A("# 行き来を許して起動する。許さないと、フレームに分かれた画面（練習サイト EDI1）で")
+    A("# フレームの中を触れず、メニューの「検収照会」が見つからない。https の実サイトでは付けない。")
+    A("# TargetUrl を PAD で書き換えて練習と実サイトを切り替えても効くように、流すときに判定する")
+    A("SET FileArgs TO $''''''")
+    A("Text.Replace.ReplaceText Text: TargetUrl TextToFind: $'''file:''' IgnoreCase: False "
+      "ReplaceWith: $'''%''%''' ActivateEscapeSequences: False "
+      "ComparisonType: Text.TextComparisonType.Ordinal Result=> UrlNoFile")
+    A("IF UrlNoFile <> TargetUrl THEN")
+    A('    SET FileArgs TO $' + Q_ + ', "args": ["--allow-file-access-from-files"]' + Q_)
+    A("END")
+    A("SET SessionBody TO $'''%SessionBody%%FileArgs%}'''")
     A("SET SessionBody TO $'''%SessionBody%}}}'''")
     A("SET AppJson TO $'''application/json'''")
     A("SET NewUrl TO $'''%DriverUrl%/session'''")
