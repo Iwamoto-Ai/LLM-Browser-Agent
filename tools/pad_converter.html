@@ -5110,7 +5110,12 @@ root.PadConvert = {
     drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove("on"); });
   });
   drop.addEventListener("drop", function (e) {
-    if (e.dataTransfer.files[0]) { takeBatch(e.dataTransfer.files[0]); }
+    if (e.dataTransfer.files[0]) {
+      // 「ファイルを選択」の欄にも入れて、名前を出す（入れないと「ファイルが選択されていません」のまま）。
+      // 代入では change は起きないので、読み込みは下で 1 回だけ行う
+      try { $("batchFile").files = e.dataTransfer.files; } catch (err) { /* 古いブラウザーは名前が出ないだけ */ }
+      takeBatch(e.dataTransfer.files[0]);
+    }
   });
   drop.addEventListener("click", function () { $("batchFile").click(); });
 
