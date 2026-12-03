@@ -734,6 +734,7 @@ python pad_webdriver_ref.py --batch recordings/edi2_practice_batch.json `
 `file:///…` で開いて PAD の練習台にできるので、実行環境でも予行演習ができる。
 フレームに分かれた練習サイト `test_site/edi/index.html`（EDI1 型）も、`file:///…` のまま PAD で動く
 （開くページが `file:` のときだけ、Robin がブラウザーをファイルどうしの行き来を許して起動する）。
+配りやすい **1 ファイル版 `test_site/edi1/index.html`**（同じ画面・同じ要素 ID、カレンダーなし）もある。
 
 
 
