@@ -129,6 +129,12 @@
     <label class="inline"><input type="checkbox" id="showDrvInfo" checked>
       起動時に出す（--show-driver-info）</label>
     <span class="hint">取得・更新が順調なら外してよい。バージョンが合わないときと失敗したときは、外していても出る</span></div>
+  <div><label for="shareRoot">共有フォルダの置き場所 (--share-root)</label>
+    <input type="text" id="shareRoot" value="" style="width: 32em; max-width: 100%"
+           placeholder="例: ~\Box\SalesforceV3\商談">
+    <div class="hint">Box Drive・OneDrive・ファイルサーバーなど、パソコンからフォルダとして見える場所。
+      先頭の <code>~</code> は、この PC のユーザーのフォルダ（C:\Users\社員番号）になる。
+      チームで同じ Robin を使うときは <code>~</code> で書く。フローの設定の「共有フォルダに置くフォルダ」があるときだけ使う</div></div>
   <div><label for="proxy" id="proxyLabel">プロキシ (--proxy)</label>
     <input type="text" id="proxy" value="" placeholder="proxy.example.com:8080">
     <span class="hint" id="proxyHint"></span></div>
@@ -183,6 +189,17 @@
     <input type="text" id="downloadFolder" value="" placeholder="例: download_EDI_A（空なら download）">
     <span class="hint">BaseDir の下のフォルダ名。ログや結果 CSV と同じ場所にしないこと</span>
     <div class="warn" id="downloadFolderWarn" hidden></div></div>
+  <div class="subhead">共有フォルダ（Box Drive・OneDrive など）</div>
+  <div><label for="shareFolder">共有フォルダに置くフォルダ</label>
+    <input type="text" id="shareFolder" value="" style="width: 32em; max-width: 100%"
+           placeholder="例: {{商談名}}\10.受注申請（空ならコピーしない）">
+    <div class="hint">PC の設定の「共有フォルダの置き場所」からのフォルダ。{{列名}} で明細の値を差し込める。
+      フォルダは作らない。見つからない・コピーできないときも件は成功のまま、理由と結果 CSV の「共有フォルダ」の列に残す
+      （ファイルは BaseDir に残る）</div>
+    <div class="warn" id="shareFolderWarn" hidden></div></div>
+  <div><label for="shareShots">共有フォルダに置くもの</label>
+    <label class="inline"><input type="checkbox" id="shareShots" checked> エビデンス</label>
+    <label class="inline"><input type="checkbox" id="shareDownloads"> ダウンロードしたファイル</label></div>
   <div class="subhead">サイトの設定</div>
   <div class="hint">サイトに合わせる設定。既定は「画面が落ち着くまで待つ」だけオフで、ほかはオン。合わないサイトだけ変える。</div>
   <div><label for="stepWait">要素が見つかるまで待つ</label>
@@ -1240,7 +1257,86 @@ function robinCheckFile(chk, ind, stepNo) {
   return out;
 }
 
-function robinDownload(cands, name, indent, stepNo, cols, timeout, saveLink, check) {
+// 共有フォルダ（Box Drive・OneDrive・ファイルサーバーなど、パソコンからフォルダとして見える場所）
+// へのコピー（pad_webdriver_ref.py の share_of などと同じ）。置くフォルダと置くものはバッチ定義、
+// 置き場所（ShareRoot）は PC ごとの設定
+var SHARE_COL = "共有フォルダ";
+var SHARE_WARN_BAD = "置けませんでした";
+var HOME_CMD = "powershell -NoProfile -Command [Console]::Write($env:USERPROFILE)";
+
+function shareOf(batch) {
+  var o = (batch && batch.options) || {};
+  var folder = baseRel(o.shareFolder);
+  var shots = o.shareShots === undefined ? true : !!o.shareShots;
+  var downloads = !!o.shareDownloads;
+  if (!folder || !(shots || downloads)) { return null; }
+  return { folder: folder, shots: shots, downloads: downloads };
+}
+
+function robinShareStart(ind) {
+  var i2 = ind + "    ", i3 = ind + "        ";
+  return [
+    ind + "# 共有フォルダの置き場所が、この PC にあるかを始める前に確かめる",
+    ind + "IF ShareRoot = " + robinStr("") + " THEN",
+    i2 + "SET Halt TO True",
+    i2 + "SET HaltReason TO " + robinStr(
+      "この PC では共有フォルダの置き場所が設定されていません。変換器の「PAD 実行 PC の設定」で" +
+      "入れて変換し直すか、Robin 冒頭の ShareRoot を直してください"),
+    ind + "ELSE",
+    i2 + "# 先頭の ~ を、この PC のユーザーのフォルダ（C:\\\\Users\\\\社員番号）に読み替える",
+    i2 + "SET HomeCmd TO " + robinStr(HOME_CMD),
+    dosCmd("HomeCmd", "UserHome", "HomeErr", "HomeExit", 60, i2),
+    i2 + "Text.Replace.ReplaceText Text: ShareRoot TextToFind: $'''~\\\\''' IgnoreCase: False " +
+      "ReplaceWith: $'''%UserHome%\\\\''' ActivateEscapeSequences: False " +
+      "ComparisonType: Text.TextComparisonType.Ordinal Result=> ShareRoot",
+    i2 + "SET ShareRootOk TO False",
+    i2 + "IF (Folder.IfFolderExists.Exists Path: ShareRoot) THEN",
+    i3 + "SET ShareRootOk TO True",
+    i2 + "END",
+    i2 + "IF ShareRootOk = False THEN",
+    i3 + "SET Halt TO True",
+    i3 + "SET HaltReason TO " + robinStr(
+      "共有フォルダの置き場所が見つかりません：%ShareRoot%。Box Drive・OneDrive などが" +
+      "動いているか、置き場所が合っているかを確かめてください"),
+    i2 + "END",
+    ind + "END"
+  ];
+}
+
+function robinShareDir(fmt, cols, ind) {
+  return [ind + "# 共有フォルダ（この件のファイルをコピーする先）。フォルダは作らない",
+          ind + "SET ShareDir TO ShareFmt"]
+    .concat(nameExpand(fmt, "ShareDir", ind))
+    .concat(shotColsExpand(fmt, "ShareDir", ind, cols))
+    .concat([ind + "SET ShareDir TO $'''%ShareRoot%\\\\%ShareDir%'''",
+             ind + "SET ShareWarn TO " + robinStr("")]);
+}
+
+function robinShareCopy(files, ind) {
+  var cap = GEN.shareCap;
+  if (!cap) { return []; }
+  var i2 = ind + "    ", i3 = ind + "        ", i4 = ind + "            ";
+  return [ind + "# 共有フォルダへコピーする（置けなくても件は成功のまま、理由に残す）",
+          ind + "IF (Folder.IfFolderExists.Exists Path: ShareDir) THEN",
+          i2 + "SET ShareErr TO False",
+          i2 + "File.Copy Files: " + files + " Destination: ShareDir IfFileExists: File.IfExists.Overwrite " +
+            "CopiedFiles=> ShareCopied"]
+    .concat(robinOnError(i2, "ShareErr"))
+    .concat([i2 + "IF ShareErr THEN",
+             i3 + "SET ShareWarn TO " + robinStr("共有フォルダに置けませんでした（コピーに失敗）：%ShareDir%"),
+             i3 + "SET " + cap + " TO " + robinStr(SHARE_WARN_BAD),
+             i2 + "ELSE",
+             i3 + "IF ShareWarn = " + robinStr("") + " THEN",
+             i4 + "SET " + cap + " TO " + robinStr('"%ShareDir%"'),
+             i3 + "END",
+             i2 + "END",
+             ind + "ELSE",
+             i2 + "SET ShareWarn TO " + robinStr("共有フォルダに置けませんでした（フォルダが見つかりません）：%ShareDir%"),
+             i2 + "SET " + cap + " TO " + robinStr(SHARE_WARN_BAD),
+             ind + "END"]);
+}
+
+function robinDownload(cands, name, indent, stepNo, cols, timeout, saveLink, check, share) {
   timeout = timeout || 60;
   var L = [];
   var A = function (s) { L.push(s); };
@@ -1295,9 +1391,17 @@ function robinDownload(cands, name, indent, stepNo, cols, timeout, saveLink, che
   A(indent + "            SET RowError TO " + robinStr(
     "ステップ" + stepNo + "（ダウンロード）で、落ちてきたファイル（%DlFile.Name%）の名前を" +
     "%DlName% に変えられませんでした。同じ名前のファイルを開いていないか確かめてください"));
-  if (check) {
-    A(indent + "        ELSE");
-    L = L.concat(robinCheckFile(check, indent + "            ", stepNo));
+  if (check || share) { A(indent + "        ELSE"); }
+  if (check) { L = L.concat(robinCheckFile(check, indent + "            ", stepNo)); }
+  if (share) {
+    // 確かめで外れた（_NG を付けた）ファイルは共有フォルダに置かない
+    if (check) {
+      A(indent + "            IF ChkErr = " + robinStr("") + " THEN");
+      L = L.concat(robinShareCopy("DlRenamed", indent + "                "));
+      A(indent + "            END");
+    } else {
+      L = L.concat(robinShareCopy("DlRenamed", indent + "            "));
+    }
   }
   A(indent + "        END");
   A(indent + "    END");
@@ -1505,7 +1609,7 @@ function cleanNote(note, cols) {
 }
 
 // 生成中の設定（buildRobin が決める）。idle: 画面が落ち着くまで待つ
-var GEN = { idle: false, frame: null };
+var GEN = { idle: false, frame: null, shareCap: null };
 
 // 録画の "frame"（番号の並び [1, 0] か、フレームの名前）。一番上の画面なら null。
 function frameOf(st) {
@@ -1787,7 +1891,8 @@ function batchToSteps(batch) {
 var BATCH_OPTION_KEYS = ["idCol", "browser", "shotName", "detailsName", "downloadFolder",
                          "winW", "winH",
                          "detailsFromResult", "stepWait", "preferClickable",
-                         "blurAfterFill", "waitIdle", "shotFromKeys", "autoColumns", "resultXlsx"];
+                         "blurAfterFill", "waitIdle", "shotFromKeys", "autoColumns", "resultXlsx",
+                         "shareFolder", "shareShots", "shareDownloads"];
 
 // バッチ定義から設定を読む。無ければ空。
 function batchOptions(batch) {
@@ -2489,6 +2594,17 @@ function parseRobin(text) {
     if (c !== "ID" && c !== "KEY" && c !== "STAMP") { shot = shot.split("@" + c + "@").join("{{" + c + "}}"); }
   });
   if (shot && shot !== DEFAULT_SHOT) { opts.shotName = shot; }
+  // 共有フォルダ（置き場所 ShareRoot は PC の設定なので戻さない）
+  if (has(sets, "ShareFmt")) {
+    var sf = robinUnstr(sets.ShareFmt);
+    Object.keys(cols).forEach(function (k) {
+      var c = cols[k];
+      if (c !== "ID" && c !== "KEY" && c !== "STAMP") { sf = sf.split("@" + c + "@").join("{{" + c + "}}"); }
+    });
+    opts.shareFolder = sf;
+    opts.shareShots = lines.some(function (l) { return startsWith(l, "File.Copy Files: ShotPath Destination: ShareDir"); });
+    opts.shareDownloads = lines.some(function (l) { return startsWith(l, "File.Copy Files: DlRenamed Destination: ShareDir"); });
+  }
   var df = robinUnstr(get("DetailsFile"));
   if (df.slice(-"\\pad_result.csv".length) === "\\pad_result.csv") { opts.detailsFromResult = true; }
   else if (startsWith(df, "%BaseDir%\\") && baseRel(df.slice("%BaseDir%\\".length))) {
@@ -3383,6 +3499,10 @@ function buildRobin(batch, opt) {
   // 画面が落ち着くまで待つ（オンのときだけ、各操作の前に待ちを入れる。既定はオフ）
   GEN.idle = !!site.waitIdle;
   GEN.frame = null;
+  // 共有フォルダ（Box Drive など）へのコピー。バッチ定義で決まり、置き場所は PC の設定
+  var share = shareOf(batch);
+  var shareRoot = opt.shareRoot || "";
+  GEN.shareCap = null;
   var jsOne = jsActOneline(site.preferClickable, site.blurAfterFill);
   var cols = [idCol];
   var L = [];
@@ -3429,11 +3549,18 @@ function buildRobin(batch, opt) {
   var dl = downloadDir(outDir, ff.downloadDir);
   // 画面から読み取る値。結果 CSV の列になり、次のバッチの明細に渡せる。
   var caps = captureNames(batch);
+  // 共有フォルダに置いた場所（または「置けませんでした」）は、結果 CSV のいちばん右の列にする
+  if (share) {
+    caps = caps.concat([SHARE_COL]);
+    GEN.shareCap = "Cap" + caps.length;
+  }
   // 明細が Excel なら「明細」シートを読み、最後に見る用の xlsx を作る（前の結果を読むときは CSV）
   var xlsx = detailsIsXlsx(detailsPath) && !opt.detailsFromResult;
   var capHead = caps.map(function (c) { return "," + c; }).join("");
   var capBlank = new Array(caps.length + 1).join(",");
   var capVals = caps.map(function (c, i) { return ",%Cap" + (i + 1) + "%"; }).join("");
+  // 成功の行の理由。共有フォルダに置けなかったときだけ、そのことが入る
+  var okReason = share ? '"%ShareWarn%"' : "";
   A("#           明細CSV: " + mcsv);
   A("#           BaseDir: " + outDir);
   A("#           エビデンス名: " + shotFmt(shotName));
@@ -3580,6 +3707,14 @@ function buildRobin(batch, opt) {
   A("# 上の DlDir と対になっている。片方だけ直すと食い違うので、");
   A("# 変えるときは変換器の「ダウンロード保存先」で指定し直すのが確実。");
   A("SET DlDirJson TO " + robinStr(dl.json));
+  if (share) {
+    A("# 共有フォルダ（Box Drive・OneDrive・ファイルサーバーなど、パソコンからフォルダとして");
+    A("# 見える場所）にもコピーする。ShareRoot はこの PC での置き場所で、先頭の ~ は");
+    A("# ユーザーのフォルダ（C:\\Users\\社員番号）になる。ShareFmt はその下のフォルダで、");
+    A("# @列名@ はその件の明細の値になる。フォルダは作らない（無ければ「置けませんでした」と残す）");
+    A("SET ShareRoot TO " + robinStr(shareRoot));
+    A("SET ShareFmt TO " + robinStr(shotFmt(share.folder)));
+  }
   A("");
   A("# --- ドライバーの入手方法 ---");
   A("# AutoDriver = True なら、入っているブラウザーに合わせて自動で取ってくる。");
@@ -3634,6 +3769,10 @@ function buildRobin(batch, opt) {
   A("File.WriteText File: LogFile TextToWrite: " + hdr +
     " AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8");
   A("");
+  if (share) {
+    L = L.concat(robinShareStart(""));
+    A("");
+  }
   emitProxyAuto(A);
   A("# ドライバーをどう用意したか。ログとダイアログに出す。");
   A("SET DriverSrc TO " + robinStr("固定パス（AutoDriver=False のためブラウザー更新時は手動で入れ替え）"));
@@ -4225,6 +4364,7 @@ function buildRobin(batch, opt) {
   shotColsExpand(shotName, "ShotName", inner, cols).forEach(function (ln) { A(ln); });
   A(inner + "SET ShotPath TO $'''%ShotDir%\\\\%ShotName%.png'''");
   A(inner + "SET FailShot TO $'''%ShotDir%\\\\fail_%ShotName%.png'''");
+  if (share) { L = L.concat(robinShareDir(share.folder, cols, inner)); }
   A(inner + "File.WriteText File: LogFile " +
     "TextToWrite: $'''[%RecStamp%] %RowId% / %RowKey% 開始''' AppendNewLine: True " +
     "IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8");
@@ -4242,6 +4382,7 @@ function buildRobin(batch, opt) {
       A(inner + "# デスクトップや他ウィンドウは写らず、フォーカスにも依存しない。");
       A(inner + "# 逆にスクロールしないと見えない範囲は写らない点に注意。");
       L = L.concat(robinShot(inner, "ShotPath"));
+      if (share && share.shots) { L = L.concat(robinShareCopy("ShotPath", inner)); }
       A("");
       continue;
     }
@@ -4273,7 +4414,7 @@ function buildRobin(batch, opt) {
       A(inner + "# ダウンロードしたファイルをエビデンスにする。");
       A(inner + "# 画面に内容が出ず、Excel や PDF を受け取って初めて分かる業務向け。");
       L = L.concat(robinDownload(dc, lst.name || shotName, inner, m, cols, undefined, !!lst.saveLink,
-                                     checkOf(lst)));
+                                     checkOf(lst), !!(share && share.downloads)));
       L = L.concat(robinFail(inner, capVals));
       A("");
       continue;
@@ -4311,7 +4452,7 @@ function buildRobin(batch, opt) {
   A(inner + "SET PrevFailed TO False");
   A(inner + "SET OkCount TO OkCount + 1");
   A(inner + "File.WriteText File: ResultFile " +
-    "TextToWrite: $'''%RowId%,%RowKey%,成功,,\"%ShotPath%\",%RecStamp%" + capVals + "''' " +
+    "TextToWrite: $'''%RowId%,%RowKey%,成功," + okReason + ",\"%ShotPath%\",%RecStamp%" + capVals + "''' " +
     "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8");
   A(inner + "File.WriteText File: LogFile " +
     "TextToWrite: $'''[%RecStamp%] %RowId% / %RowKey% 成功''' AppendNewLine: True " +
@@ -4506,7 +4647,7 @@ root.PadConvert = {
   // 混ぜると、配ったときに人のフォルダが混ざって毎回消すことになる。
   // 明細ファイル名・ダウンロードのフォルダ名は、サイト・フローごとに違うのでバッチ定義に入れる
   // （以前はここで覚えていた。読み込んだときに 1 度だけ名前に直して引き継ぐ）
-  var PC_KEYS = ["driverDir", "outdir", "proxy"];
+  var PC_KEYS = ["driverDir", "outdir", "proxy", "shareRoot"];
   var legacyNames = { detailsName: "", downloadFolder: "" };
   // PC に紐づくチェック（場所によって変わりうるので PC 側で覚える）
   var PC_CHECKS = ["autodrv", "proxyAuto", "showDrvInfo"];
@@ -4674,6 +4815,11 @@ root.PadConvert = {
     // 明細の読み込み元・結果の Excel も読み込んだフローのもの（入っていなければオフ）
     if ($("detailsFromResult")) { $("detailsFromResult").checked = !!o.detailsFromResult; }
     if ($("resultXlsx")) { $("resultXlsx").checked = !!o.resultXlsx; }
+    // 共有フォルダも読み込んだフローのもの（入っていなければコピーしない）
+    $("shareFolder").value = o.shareFolder || "";
+    $("shareShots").checked = o.shareShots === undefined ? true : !!o.shareShots;
+    $("shareDownloads").checked = !!o.shareDownloads;
+    $("shareFolderWarn").hidden = true;
     if (o.stepWait !== undefined && $("stepWait")) { $("stepWait").value = o.stepWait; }
     SITE_CHECKS.forEach(function (k) {
       if (o[k] !== undefined && $(k)) { $(k).checked = !!o[k]; }
@@ -4712,7 +4858,10 @@ root.PadConvert = {
       waitIdle: $("waitIdle") ? $("waitIdle").checked : false,
       shotFromKeys: $("shotFromKeys") ? $("shotFromKeys").checked : true,
       autoColumns: $("autoColumns") ? $("autoColumns").checked : true,
-      resultXlsx: $("resultXlsx") ? $("resultXlsx").checked : false
+      resultXlsx: $("resultXlsx") ? $("resultXlsx").checked : false,
+      shareFolder: PadConvert.baseRel($("shareFolder").value),
+      shareShots: $("shareShots").checked,
+      shareDownloads: $("shareDownloads").checked
     };
   }
 
@@ -5276,6 +5425,16 @@ root.PadConvert = {
       show("err", "フローの設定のファイル名・フォルダ名を直してください（赤い注意を見てください）。");
       return;
     }
+    // 共有フォルダに置くフォルダは、置き場所からの名前だけ（PC のフルパスはバッチ定義に入れない）
+    var sfv = $("shareFolder").value.trim();
+    if (sfv && !PadConvert.baseRel(sfv)) {
+      $("shareFolderWarn").textContent = "共有フォルダに置くフォルダには、PC の設定の「共有フォルダの置き場所」からの" +
+        "名前だけを書いてください（例: {{商談名}}\\10.受注申請）。C:\\… のようなフルパスや .. は使えません。";
+      $("shareFolderWarn").hidden = false;
+      show("err", "共有フォルダに置くフォルダを直してください（赤い注意を見てください）。");
+      return;
+    }
+    $("shareFolderWarn").hidden = true;
     if (!dName && !$("detailsFromResult").checked) {
       show("err", "明細ファイル名を入れてください（例: 明細_EDI_A.xlsx）。BaseDir に置く明細の名前です。");
       return;
@@ -5300,6 +5459,7 @@ root.PadConvert = {
         autoDriver: $("autodrv").checked,
         showDriverInfo: $("showDrvInfo").checked,
         resultXlsx: $("resultXlsx").checked,
+        shareRoot: $("shareRoot").value.trim(),
         proxyAuto: $("proxyAuto").checked,
         stepWait: $("stepWait").value,
         preferClickable: $("preferClickable").checked,
@@ -5321,9 +5481,16 @@ root.PadConvert = {
     var lines = result.robin.split("\n").length;
     var html = "変換しました（" + lines + " 行）。「Robin をコピー」を押して、PAD の" +
                "<strong>空の新規フロー</strong>に貼り付けてください。";
+    // 共有フォルダに置く設定なのに、この PC の置き場所が空なら知らせる（PAD では最初に止まる）
+    var shareNote = "";
+    if (PadConvert.baseRel($("shareFolder").value) && !$("shareRoot").value.trim()) {
+      shareNote = "共有フォルダの置き場所が空です。このままでは、PAD で流すと最初に止まります。" +
+              "「PAD 実行 PC の設定」の「共有フォルダの置き場所」を入れて変換し直すか、Robin 冒頭の ShareRoot を直してください。";
+      html += "<br><strong>" + shareNote + "</strong>";
+    }
     if (result.warns.length) {
       show("warn", "⚠ " + result.warns.length + " 件の警告があります。貼り付けが無視される可能性があります。\n" +
-                   result.warns.join("\n"));
+                   result.warns.join("\n") + (shareNote ? "\n" + shareNote : ""));
     } else {
       show("ok", html);
     }
@@ -5367,6 +5534,8 @@ root.PadConvert = {
     $("detailsNameWarn").hidden = true; $("downloadFolderWarn").hidden = true;
     $("detailsFromResult").checked = false; syncFromResult();
     $("resultXlsx").checked = false;
+    $("shareFolder").value = ""; $("shareShots").checked = true; $("shareDownloads").checked = false;
+    $("shareFolderWarn").hidden = true;
     show("ok", "最初からやり直せます。PAD 実行 PC の設定はそのまま残してあります。");
   });
   $("save").addEventListener("click", function () { saveText(result.robin, "pad_flow.robin.txt"); });

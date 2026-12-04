@@ -893,6 +893,104 @@ def _shot_cols_expand(shot: str, var: str, indent: str, cols: list) -> list:
     return out
 
 
+# 共有フォルダ（Box Drive・OneDrive・ファイルサーバーなど、パソコンからフォルダとして見える場所）
+# へのコピー。バッチ定義の options に置くフォルダ（shareFolder）と置くもの（shareShots /
+# shareDownloads）を持たせ、置き場所（ShareRoot）は PC ごとの設定にする。
+# 同期ソフトがアップロードするので、Robin は Box か OneDrive かを知らなくてよい。
+SHARE_COL = "共有フォルダ"
+SHARE_WARN_BAD = "置けませんでした"
+
+
+def share_of(batch: dict):
+    """バッチ定義の共有フォルダの設定。置くフォルダが無いか、置くものが無ければ None。"""
+    o = (batch or {}).get("options") or {}
+    folder = base_rel(o.get("shareFolder"))
+    shots = bool(o.get("shareShots", True))
+    downloads = bool(o.get("shareDownloads", False))
+    if not folder or not (shots or downloads):
+        return None
+    return {"folder": folder, "shots": shots, "downloads": downloads}
+
+
+_HOME_CMD = "powershell -NoProfile -Command [Console]::Write($env:USERPROFILE)"
+
+
+def _robin_share_start(ind: str) -> list:
+    """始める前に、この PC に共有フォルダの置き場所があるかを確かめる。無ければ Halt。
+
+    置き場所が空の PC で黙って飛ばすと、置いたつもりで置かれていないことになる。
+    先頭の ~ は、この PC のユーザーのフォルダ（C:\\Users\\社員番号）に読み替える。
+    チームで同じ Robin を使うとき、社員番号の違いを吸収するため。"""
+    i2, i3 = ind + "    ", ind + "        "
+    return [
+        f"{ind}# 共有フォルダの置き場所が、この PC にあるかを始める前に確かめる",
+        f"{ind}IF ShareRoot = {_robin_str('')} THEN",
+        f"{i2}SET Halt TO True",
+        f"{i2}SET HaltReason TO " + _robin_str(
+            "この PC では共有フォルダの置き場所が設定されていません。変換器の「PAD 実行 PC の設定」で"
+            "入れて変換し直すか、Robin 冒頭の ShareRoot を直してください"),
+        f"{ind}ELSE",
+        f"{i2}# 先頭の ~ を、この PC のユーザーのフォルダ（C:\\\\Users\\\\社員番号）に読み替える",
+        f"{i2}SET HomeCmd TO {_robin_str(_HOME_CMD)}",
+        _dos("HomeCmd", "UserHome", "HomeErr", "HomeExit", 60, i2),
+        f"{i2}Text.Replace.ReplaceText Text: ShareRoot TextToFind: $'''~\\\\''' IgnoreCase: False "
+        "ReplaceWith: $'''%UserHome%\\\\''' ActivateEscapeSequences: False "
+        "ComparisonType: Text.TextComparisonType.Ordinal Result=> ShareRoot",
+        f"{i2}SET ShareRootOk TO False",
+        f"{i2}IF (Folder.IfFolderExists.Exists Path: ShareRoot) THEN",
+        f"{i3}SET ShareRootOk TO True",
+        f"{i2}END",
+        f"{i2}IF ShareRootOk = False THEN",
+        f"{i3}SET Halt TO True",
+        f"{i3}SET HaltReason TO " + _robin_str(
+            "共有フォルダの置き場所が見つかりません：%ShareRoot%。Box Drive・OneDrive などが"
+            "動いているか、置き場所が合っているかを確かめてください"),
+        f"{i2}END",
+        f"{ind}END",
+    ]
+
+
+def _robin_share_dir(fmt: str, cols: list, ind: str) -> list:
+    """1 件ごとに、その行の共有フォルダ（ShareDir）を決める。@ID@ などと @列名@ を値に置き換える。"""
+    out = [f"{ind}# 共有フォルダ（この件のファイルをコピーする先）。フォルダは作らない",
+           f"{ind}SET ShareDir TO ShareFmt"]
+    out += _name_expand(fmt, "ShareDir", ind)
+    out += _shot_cols_expand(fmt, "ShareDir", ind, cols)
+    out += [f"{ind}SET ShareDir TO $'''%ShareRoot%\\\\%ShareDir%'''",
+            f"{ind}SET ShareWarn TO {_robin_str('')}"]
+    return out
+
+
+def _robin_share_copy(files: str, ind: str) -> list:
+    """ファイルを共有フォルダへコピーする（同じ名前は上書き）。実機の Box Drive で確かめた書き方。
+
+    置けなくても件は「成功」のまま、理由と結果 CSV の「共有フォルダ」の列に残す。
+    「失敗」にすると、再実行で EDI の操作（注文受諾など）からやり直すことになるため。
+    ファイルは BaseDir に残っているので、あとで手で置ける。"""
+    cap = _GEN.get("share_cap")
+    if not cap:
+        return []
+    i2, i3, i4 = ind + "    ", ind + "        ", ind + "            "
+    return ([f"{ind}# 共有フォルダへコピーする（置けなくても件は成功のまま、理由に残す）",
+             f"{ind}IF (Folder.IfFolderExists.Exists Path: ShareDir) THEN",
+             f"{i2}SET ShareErr TO False",
+             f"{i2}File.Copy Files: {files} Destination: ShareDir IfFileExists: File.IfExists.Overwrite "
+             "CopiedFiles=> ShareCopied"]
+            + _robin_on_error(i2, "ShareErr")
+            + [f"{i2}IF ShareErr THEN",
+               f"{i3}SET ShareWarn TO " + _robin_str("共有フォルダに置けませんでした（コピーに失敗）：%ShareDir%"),
+               f"{i3}SET {cap} TO {_robin_str(SHARE_WARN_BAD)}",
+               f"{i2}ELSE",
+               f"{i3}IF ShareWarn = {_robin_str('')} THEN",
+               f"{i4}SET {cap} TO " + _robin_str('"%ShareDir%"'),
+               f"{i3}END",
+               f"{i2}END",
+               f"{ind}ELSE",
+               f"{i2}SET ShareWarn TO " + _robin_str("共有フォルダに置けませんでした（フォルダが見つかりません）：%ShareDir%"),
+               f"{i2}SET {cap} TO {_robin_str(SHARE_WARN_BAD)}",
+               f"{ind}END"])
+
+
 def _json_path(base: str) -> str:
     """JSON の文字列に入れる Windows パス。区切り文字を重ねて渡す。
 
@@ -1391,7 +1489,7 @@ def _robin_check_file(chk: dict, ind: str, step_no: int) -> list:
 
 def _robin_download(cands: list, name: str, indent: str, step_no: int,
                     cols: list, timeout: int = 60, save_link: bool = False,
-                    check=None) -> list:
+                    check=None, share: bool = False) -> list:
     """クリックしてファイルが落ちてくるのを待ち、エビデンス名に付け替える。
 
     サーバーが付けるファイル名は事前に分からないので、押す前の数と比べて
@@ -1454,9 +1552,18 @@ def _robin_download(cands: list, name: str, indent: str, step_no: int,
     A(f"{indent}            SET RowError TO " + _robin_str(
         f"ステップ{step_no}（ダウンロード）で、落ちてきたファイル（%DlFile.Name%）の名前を"
         "%DlName% に変えられませんでした。同じ名前のファイルを開いていないか確かめてください"))
-    if check:
+    if check or share:
         A(f"{indent}        ELSE")
+    if check:
         L.extend(_robin_check_file(check, indent + "            ", step_no))
+    if share:
+        # 確かめで外れた（_NG を付けた）ファイルは共有フォルダに置かない
+        if check:
+            A(f"{indent}            IF ChkErr = {_robin_str('')} THEN")
+            L.extend(_robin_share_copy("DlRenamed", indent + "                "))
+            A(f"{indent}            END")
+        else:
+            L.extend(_robin_share_copy("DlRenamed", indent + "            "))
     A(f"{indent}        END")
     A(f"{indent}    END")
     A(f"{indent}    IF DlAfter.Count = DlCountBefore THEN")
@@ -1536,7 +1643,7 @@ def _robin_act(cands: list, action: str, value: str, indent: str, note: str,
 
 # 生成中の設定（write_robin が決める）。idle: 画面が落ち着くまで待つ
 # frame: いま書いているステップの録画の "frame"（そのフレームの中だけで目印を探す）
-_GEN = {"idle": False, "frame": None}
+_GEN = {"idle": False, "frame": None, "share_cap": None}
 
 
 def _frame_of(st: dict):
@@ -1944,6 +2051,17 @@ def parse_robin(text: str):
             shot = shot.replace("@" + _c + "@", "{{" + _c + "}}")
     if shot and shot != _DEFAULT_SHOT:
         opts["shotName"] = shot
+    # 共有フォルダ（置き場所 ShareRoot は PC の設定なので戻さない）
+    if "ShareFmt" in sets:
+        _sf = _robin_unstr(sets["ShareFmt"])
+        for _c in cols.values():
+            if _c not in ("ID", "KEY", "STAMP"):
+                _sf = _sf.replace("@" + _c + "@", "{{" + _c + "}}")
+        opts["shareFolder"] = _sf
+        opts["shareShots"] = any(ln.startswith("File.Copy Files: ShotPath Destination: ShareDir")
+                                 for ln in lines)
+        opts["shareDownloads"] = any(ln.startswith("File.Copy Files: DlRenamed Destination: ShareDir")
+                                     for ln in lines)
     if _robin_unstr(sets.get("DetailsFile", "")).endswith("\\pad_result.csv"):
         opts["detailsFromResult"] = True
     else:
@@ -2647,7 +2765,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
                 blur_after_fill=None,
                 wait_idle=None,
                 show_driver_info: bool = True,
-                result_xlsx=None) -> str:
+                result_xlsx=None,
+                share_root: str = "") -> str:
     """PAD に貼り付けられる Robin コードを生成する。
 
     PAD のフローデザイナーはアクションのコピー＆ペーストにテキスト（Robin）を使うため、
@@ -2669,6 +2788,9 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     # 画面が落ち着くまで待つ（オンのときだけ、各操作の前に待ちを入れる。既定はオフ）
     _GEN["idle"] = bool(site["waitIdle"])
     _GEN["frame"] = None
+    # 共有フォルダ（Box Drive など）へのコピー。バッチ定義で決まり、置き場所は PC の設定
+    share = share_of(batch)
+    _GEN["share_cap"] = None
     js_one = js_act_oneline(site["preferClickable"], site["blurAfterFill"])
     drv_dir = _driver_dir(driver_dir, driver_exe)
     max_items = _clamp_max_items(max_items)
@@ -2716,11 +2838,17 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     _dl_dir, _dl_json = _download_dir(out_dir, download_dir)
     # 画面から読み取る値。結果 CSV の列になり、次のバッチの明細に渡せる。
     caps = _capture_names(batch)
+    # 共有フォルダに置いた場所（または「置けませんでした」）は、結果 CSV のいちばん右の列にする
+    if share:
+        caps = caps + [SHARE_COL]
+        _GEN["share_cap"] = f"Cap{len(caps)}"
     # 明細が Excel（.xlsx）なら、PAD の Excel アクションで「明細」シートを読み、
     # 最後に結果 CSV から見る用の xlsx を作る。前のバッチの結果を読むときは CSV。
     xlsx = details_is_xlsx(details_path) and not details_from_result
     _cap_blank = "," * len(caps)
     _cap_vals = "".join(f",%Cap{i + 1}%" for i in range(len(caps)))
+    # 成功の行の理由。共有フォルダに置けなかったときだけ、そのことが入る
+    _ok_reason = '"%ShareWarn%"' if share else ""
     _mkeys = " ／ ".join(cols[1:]) if len(cols) > 1 else "なし"
     A(f"# タイトル: {_mtitle}")
     A(f"# 処理内容：明細 1 件につき {_mloop} 操作を繰り返す"
@@ -2871,6 +2999,13 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A("# 上の DlDir と対になっている。片方だけ直すと食い違うので、")
     A("# 変えるときは変換器の「ダウンロード保存先」で指定し直すのが確実。")
     A(f"SET DlDirJson TO {_robin_str(_dl_json)}")
+    if share:
+        A("# 共有フォルダ（Box Drive・OneDrive・ファイルサーバーなど、パソコンからフォルダとして")
+        A("# 見える場所）にもコピーする。ShareRoot はこの PC での置き場所で、先頭の ~ は")
+        A("# ユーザーのフォルダ（C:" + chr(92) + "Users" + chr(92) + "社員番号）になる。ShareFmt はその下のフォルダで、")
+        A("# @列名@ はその件の明細の値になる。フォルダは作らない（無ければ「置けませんでした」と残す）")
+        A(f"SET ShareRoot TO {_robin_str(share_root or '')}")
+        A(f"SET ShareFmt TO {_robin_str(shot_fmt(share['folder']))}")
     A("")
     A("# --- ドライバーの入手方法 ---")
     A("# AutoDriver = True なら、入っているブラウザーに合わせて自動で取ってくる。")
@@ -2927,6 +3062,9 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A(f"File.WriteText File: LogFile TextToWrite: {_hdr} "
       f"AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
     A("")
+    if share:
+        L.extend(_robin_share_start(""))
+        A("")
     _emit_proxy_auto(A)
     A("# ドライバーをどう用意したか。ログとダイアログに出す。")
     _fx = _robin_str("固定パス（AutoDriver=False のためブラウザー更新時は手動で入れ替え）")
@@ -3544,6 +3682,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         A(_ln)
     A(f"{inner}SET ShotPath TO $'''%ShotDir%\\\\%ShotName%.png'''")
     A(f"{inner}SET FailShot TO $'''%ShotDir%\\\\fail_%ShotName%.png'''")
+    if share:
+        L.extend(_robin_share_dir(share["folder"], cols, inner))
     A(f"{inner}File.WriteText File: LogFile "
       "TextToWrite: $'''[%RecStamp%] %RowId% / %RowKey% 開始''' AppendNewLine: True "
       "IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
@@ -3563,6 +3703,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
             A(f"{inner}# デスクトップや他ウィンドウは写らず、フォーカスにも依存しない。")
             A(f"{inner}# 逆にスクロールしないと見えない範囲は写らない点に注意。")
             L.extend(_robin_shot(inner, "ShotPath"))
+            if share and share["shots"]:
+                L.extend(_robin_share_copy("ShotPath", inner))
             A("")
             continue
         if t == "scrollFind":
@@ -3595,7 +3737,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
             A(f"{inner}# 画面に内容が出ず、Excel や PDF を受け取って初めて分かる業務向け。")
             L.extend(_robin_download(cands, st.get("name", "") or shot_name,
                                      inner, m, cols, save_link=bool(st.get("saveLink")),
-                                     check=check_of(st)))
+                                     check=check_of(st),
+                                     share=bool(share and share["downloads"])))
             L.extend(_robin_fail(inner, _cap_vals))
             A("")
             continue
@@ -3629,7 +3772,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A(f"{inner}SET PrevFailed TO False")
     A(f"{inner}SET OkCount TO OkCount + 1")
     A(f"{inner}File.WriteText File: ResultFile "
-      f"TextToWrite: $'''%RowId%,%RowKey%,成功,,\"%ShotPath%\",%RecStamp%{_cap_vals}''' "
+      f"TextToWrite: $'''%RowId%,%RowKey%,成功,{_ok_reason},\"%ShotPath%\",%RecStamp%{_cap_vals}''' "
       "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
     A(f"{inner}File.WriteText File: LogFile "
       "TextToWrite: $'''[%RecStamp%] %RowId% / %RowKey% 成功''' AppendNewLine: True "
@@ -3966,6 +4109,9 @@ def main() -> None:
                         "ログを拾って付け替えてしまうので、専用のフォルダにする")
     p.add_argument("--auto-driver", action=argparse.BooleanOptionalAction, default=True,
                    help="ドライバーを自動取得する（既定オン。外すときは --no-auto-driver）")
+    p.add_argument("--share-root", default="",
+                   help="共有フォルダ（Box Drive・OneDrive など）の置き場所。先頭の ~ は"
+                        "ユーザーのフォルダ。バッチ定義の options.shareFolder があるときに使う")
     p.add_argument("--result-xlsx", action=argparse.BooleanOptionalAction, default=None,
                    help="明細が .xlsx のとき、結果を見る用の pad_result_日時.xlsx も作る"
                         "（既定はバッチ定義の options.resultXlsx、無ければ作らない）")
@@ -4077,7 +4223,8 @@ def main() -> None:
                           blur_after_fill=args.blur_after_fill,
                           wait_idle=args.wait_idle,
                           show_driver_info=args.show_driver_info,
-                          result_xlsx=args.result_xlsx)
+                          result_xlsx=args.result_xlsx,
+                          share_root=args.share_root)
         js_out = out[:-len(".robin.txt")] + ".jsact.js" if out.endswith(".robin.txt") \
             else os.path.splitext(out)[0] + ".jsact.js"
         print(f"📄 PAD 用 Robin コード: {out}")

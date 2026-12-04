@@ -29,7 +29,8 @@ for (const id of ["run", "copy", "save", "copyJs", "saveTemplate", "batchFile", 
 }
 // 3. オプションの欄（ドライバーはフォルダで受け取る。exe のパス欄は残さない）
 for (const id of ["driverDir", "proxyAuto", "autodrv", "showDrvInfo", "maxItems", "winW", "winH",
-                  "detailsName", "downloadFolder", "idcol", "outdir",
+                  "detailsName", "downloadFolder", "idcol", "outdir", "shareRoot", "shareFolder",
+                  "shareShots", "shareDownloads",
                   "stepWait", "preferClickable", "blurAfterFill", "shotFromKeys", "autoColumns"]) {
   if (!d.getElementById(id)) { errors.push("要素が無い: #" + id); }
 }
@@ -454,6 +455,49 @@ for (const key of ["setup", "loop", "recover"]) {
     errors.push("書いたダウンロードの名前が Robin・埋め込みに入らない");
   }
   d.getElementById("resetAll").click();
+}
+
+// 共有フォルダ: フローの設定がバッチ定義に入り、置き場所（PC の設定）と合わせて Robin に入る
+{
+  d.getElementById("resetAll").click();
+  const input = d.getElementById("batchFile");
+  const b = dom.window.PadConvert.loadRecording(fs.readFileSync("recordings/edi2_practice_batch.json", "utf8"));
+  b.options = Object.assign({}, b.options || {}, { shareFolder: "{{プロジェクト番号}}\\10.受注申請",
+                                                   shareShots: true, shareDownloads: false, detailsName: "d.csv" });
+  Object.defineProperty(input, "files", { value: [new dom.window.File([JSON.stringify(b)], "s.json")], configurable: true });
+  input.dispatchEvent(new dom.window.Event("change"));
+  await new Promise((res) => setTimeout(res, 300));
+  if (d.getElementById("shareFolder").value !== "{{プロジェクト番号}}\\10.受注申請" ||
+      !d.getElementById("shareShots").checked || d.getElementById("shareDownloads").checked) {
+    errors.push("バッチ定義の共有フォルダの設定が欄に戻らない");
+  }
+  d.getElementById("shareRoot").value = "";
+  d.getElementById("run").click();
+  await new Promise((res) => setTimeout(res, 100));
+  if (d.getElementById("msg").textContent.indexOf("共有フォルダの置き場所が空です") < 0) {
+    errors.push("置き場所が空のときに知らせない");
+  }
+  d.getElementById("shareRoot").value = "~\\Box\\SalesforceV3\\商談";
+  d.getElementById("run").click();
+  await new Promise((res) => setTimeout(res, 100));
+  const out = d.getElementById("out").value;
+  if (out.indexOf("SET ShareRoot TO $'''~\\\\Box\\\\SalesforceV3\\\\商談'''") < 0 ||
+      out.indexOf("SET ShareFmt TO $'''@プロジェクト番号@\\\\10.受注申請'''") < 0 ||
+      out.indexOf("File.Copy Files: ShotPath Destination: ShareDir") < 0) {
+    errors.push("共有フォルダの設定が Robin に入らない");
+  }
+  const back = dom.window.PadConvert.extractBatchFromRobin(out).batch;
+  if (!back || back.options.shareFolder !== "{{プロジェクト番号}}\\10.受注申請") {
+    errors.push("共有フォルダに置くフォルダが埋め込みに入らない");
+  }
+  // フルパスは使わない
+  d.getElementById("shareFolder").value = "C:\\Users\\x\\Box";
+  d.getElementById("run").click();
+  await new Promise((res) => setTimeout(res, 100));
+  if (d.getElementById("shareFolderWarn").hidden) { errors.push("共有フォルダに置くフォルダのフルパスで注意が出ない"); }
+  d.getElementById("resetAll").click();
+  if (d.getElementById("shareFolder").value !== "") { errors.push("最初からやり直しで共有フォルダが空にならない"); }
+  if (d.getElementById("shareRoot").value === "") { errors.push("最初からやり直しで PC の共有フォルダの置き場所まで消えた"); }
 }
 
 // 背景色を固定したメッセージ欄に文字色が付いているか（ダークモードで白文字になる事故の防止）

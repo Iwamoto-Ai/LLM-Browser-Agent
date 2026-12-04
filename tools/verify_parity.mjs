@@ -62,6 +62,17 @@ const FLOW_BATCH = path.join(os.tmpdir(), "parity_flow_batch.json");
   fs.writeFileSync(FLOW_BATCH, JSON.stringify(b, null, 2), "utf8");
 }
 
+// 共有フォルダ（Box Drive など）へのコピーを入れたバッチ定義
+const SHARE_BATCH = path.join(os.tmpdir(), "parity_share_batch.json");
+{
+  const b = JSON.parse(fs.readFileSync("tests/fixtures/robin_parse_rich_batch.json", "utf8"));
+  b.options = Object.assign({}, b.options || {}, { shareFolder: "{{件名}}\\10.受注申請",
+                                                   shareShots: true, shareDownloads: true });
+  const dls = b.loop.filter((st) => st.type === "download");
+  dls[0].checkFile = { cells: "L11", rule: "nonempty", sheet: "", value: "" };
+  fs.writeFileSync(SHARE_BATCH, JSON.stringify(b, null, 2), "utf8");
+}
+
 const cases = [
   { batch: "examples/pad/pad_sample_batch.json", idCol: "ID",
     details: "C:\\temp\\sample_batch.csv", browser: "edge" },
@@ -96,6 +107,9 @@ const cases = [
   { batch: "tests/fixtures/robin_parse_rich_batch.json", idCol: "番号", details: "C:\\temp\\d.csv", browser: "edge",
     py: ["--shot-name", "【EDI証憑】{{番号}}_{{件名}}_@STAMP@"], js: { shotName: "【EDI証憑】{{番号}}_{{件名}}_@STAMP@" },
     label: "エビデンスのファイル名に {{列名}}" },
+  { batch: SHARE_BATCH, idCol: "番号", details: "C:\\temp\\d.csv", browser: "edge",
+    py: ["--share-root", "~\\Box\\SalesforceV3\\商談"], js: { shareRoot: "~\\Box\\SalesforceV3\\商談" },
+    label: "共有フォルダへのコピー" },
   { batch: FLOW_BATCH, idCol: null, details: null, browser: "chrome",
     label: "フローの設定をバッチ定義から（明細ファイル名・ダウンロードのフォルダ名・ID 列）" },
   { batch: SITE_BATCH, idCol: "プロジェクト番号",
@@ -162,7 +176,7 @@ for (const c of cases) {
   const robins = [];
   const py = path.join(os.tmpdir(), "py.robin.txt");
   for (const b of ["recordings/edi2_practice_batch.json", "tests/fixtures/robin_parse_rich_batch.json",
-                   SITE_BATCH, "recordings/edi_practice_batch.json", CHECK_BATCH, FLOW_BATCH]) {
+                   SITE_BATCH, "recordings/edi_practice_batch.json", CHECK_BATCH, FLOW_BATCH, SHARE_BATCH]) {
     execFileSync(PY, ["pad_webdriver_ref.py", "--batch", b, "--details", "C:\\temp\\d.csv",
       "--id-column", (PadConvert.loadRecording(fs.readFileSync(b, "utf8")).options || {}).idCol || "ID", "--robin", py,
       "--pad-out-dir", "C:\\temp"], { stdio: "pipe" });

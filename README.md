@@ -736,6 +736,10 @@ python pad_webdriver_ref.py --batch recordings/edi2_practice_batch.json `
 （開くページが `file:` のときだけ、Robin がブラウザーをファイルどうしの行き来を許して起動する）。
 配りやすい **1 ファイル版 `test_site/edi1/index.html`**（同じ画面・同じ要素 ID、カレンダーなし）もある。
 
+エビデンスやダウンロードしたファイルは、**Box Drive・OneDrive・ファイルサーバーなどの共有フォルダ**にもコピーできる
+（例 `~\Box\SalesforceV3\商談\{{商談名}}\10.受注申請`）。置けなくても件は成功のまま理由に残す。
+詳しくは [docs/PAD_WebDriver.md](docs/PAD_WebDriver.md) の「共有フォルダ（Box Drive・OneDrive など）にも置く」。
+
 
 
 📦 PAD用 サンプル
