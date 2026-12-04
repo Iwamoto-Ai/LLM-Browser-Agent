@@ -177,7 +177,7 @@
   <div class="subhead">ファイルの名前</div>
   <div><label for="shotName">エビデンスのファイル名</label>
     <input type="text" id="shotName" value="@ID@__@KEY@__@STAMP@">
-    <span class="hint">@ID@ / @KEY@ / @STAMP@ を差し込める。ダウンロードしたファイルの名前は、
+    <span class="hint">@ID@ / @KEY@ / @STAMP@ と {{列名}}（明細の列。例 {{プロジェクト番号}}）を差し込める。ダウンロードしたファイルの名前は、
       振り分けの表のダウンロードの行の「ファイル名」で決まる（空ならこの名前と同じ）</span></div>
   <div><label for="downloadFolder">ダウンロードのフォルダ名</label>
     <input type="text" id="downloadFolder" value="" placeholder="例: download_EDI_A（空なら download）">
@@ -714,6 +714,28 @@ function robinColVar(col, cols) {
 function toRobinVar(text, cols) {
   var re = new RegExp("\\{\\{(?!SECRET:)(" + WORD + "+)\\}\\}", "gu");
   return String(text).replace(re, function (_m, name) { return robinColVar(name, cols); });
+}
+
+// エビデンスのファイル名の {{列名}} を @列名@ にした形（冒頭の ShotNameFmt に書く形。shot_fmt と同じ）
+function shotFmt(shot) {
+  var re = new RegExp("\\{\\{(?!SECRET:)(" + WORD + "+)\\}\\}", "gu");
+  return String(shot).replace(re, function (_m, name) { return "@" + name + "@"; });
+}
+
+// エビデンスのファイル名の @列名@ を、その行の列の値に置き換える行（_shot_cols_expand と同じ）
+function shotColsExpand(shot, varName, indent, cols) {
+  var re = new RegExp("\\{\\{(?!SECRET:)(" + WORD + "+)\\}\\}", "gu");
+  var out = [], seen = [], m;
+  while ((m = re.exec(String(shot))) !== null) {
+    var c = m[1];
+    if (seen.indexOf(c) >= 0) { continue; }
+    seen.push(c);
+    out.push(indent + "Text.Replace.ReplaceText Text: " + varName + " TextToFind: " + robinStr("@" + c + "@") +
+             " IgnoreCase: False ReplaceWith: " + robinStr(toRobinVar("{{" + c + "}}", cols)) +
+             " ActivateEscapeSequences: False ComparisonType: Text.TextComparisonType.Ordinal" +
+             " Result=> " + varName);
+  }
+  return out;
 }
 
 // 要素が見つかるまで待つ上限（秒）。生成物の StepWait になる。
@@ -2461,6 +2483,11 @@ function parseRobin(text) {
   if (has(cols, 1)) { opts.idCol = cols[1]; }
   if (get("Browser") === "edge" || get("Browser") === "chrome") { opts.browser = get("Browser"); }
   var shot = robinUnstr(has(sets, "ShotNameFmt") ? sets.ShotNameFmt : DEFAULT_SHOT);
+  // 冒頭では {{列名}} を @列名@ にして書いているので戻す（@ID@ / @KEY@ / @STAMP@ はそのまま）
+  Object.keys(cols).forEach(function (k) {
+    var c = cols[k];
+    if (c !== "ID" && c !== "KEY" && c !== "STAMP") { shot = shot.split("@" + c + "@").join("{{" + c + "}}"); }
+  });
   if (shot && shot !== DEFAULT_SHOT) { opts.shotName = shot; }
   var df = robinUnstr(get("DetailsFile"));
   if (df.slice(-"\\pad_result.csv".length) === "\\pad_result.csv") { opts.detailsFromResult = true; }
@@ -3409,7 +3436,7 @@ function buildRobin(batch, opt) {
   var capVals = caps.map(function (c, i) { return ",%Cap" + (i + 1) + "%"; }).join("");
   A("#           明細CSV: " + mcsv);
   A("#           BaseDir: " + outDir);
-  A("#           エビデンス名: " + shotName);
+  A("#           エビデンス名: " + shotFmt(shotName));
   A("#           ダウンロード保存先: " + dl.dir);
   var d = today || (function () { var t = new Date();
     return { y: t.getFullYear(), m: t.getMonth() + 1, d: t.getDate() }; })();
@@ -3542,8 +3569,9 @@ function buildRobin(batch, opt) {
   A("SET FullShot TO True");
   A("SET ShotDir TO $'''%BaseDir%'''");
   A("# エビデンスのファイル名。差し込みは @ID@（ID列）/ @KEY@（業務キー）/");
-  A("# @STAMP@（日時 yyyyMMdd_HHmmss）。1 件ごとにその行の値へ置き換わる。");
-  A("SET ShotNameFmt TO " + robinStr(shotName));
+  A("# @STAMP@（日時 yyyyMMdd_HHmmss）、@列名@（明細のその列。例 @プロジェクト番号@）。");
+  A("# 1 件ごとにその行の値へ置き換わる。");
+  A("SET ShotNameFmt TO " + robinStr(shotFmt(shotName)));
   A("# ダウンロードの受け取り先。落ちてきたファイルはここで名前を付け替える。");
   A("SET DlDir TO " + robinStr(dl.dir));
   A("# 同じパスを JSON に入れる用。区切り文字を重ねてある。");
@@ -4194,6 +4222,7 @@ function buildRobin(batch, opt) {
   A(inner + "# エビデンスのファイル名。書式は冒頭の ShotNameFmt で決める。");
   A(inner + "SET ShotName TO ShotNameFmt");
   nameExpand(shotName, "ShotName", inner).forEach(function (ln) { A(ln); });
+  shotColsExpand(shotName, "ShotName", inner, cols).forEach(function (ln) { A(ln); });
   A(inner + "SET ShotPath TO $'''%ShotDir%\\\\%ShotName%.png'''");
   A(inner + "SET FailShot TO $'''%ShotDir%\\\\fail_%ShotName%.png'''");
   A(inner + "File.WriteText File: LogFile " +

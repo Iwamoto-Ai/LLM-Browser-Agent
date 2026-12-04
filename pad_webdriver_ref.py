@@ -866,6 +866,33 @@ def _name_expand(fmt: str, var: str, indent: str) -> list:
     return out
 
 
+_COL_MARK = re.compile(r"\{\{(?!SECRET:)(\w+)\}\}")
+
+
+def shot_fmt(shot: str) -> str:
+    """エビデンスのファイル名の {{列名}} を @列名@ に置き換えた形（冒頭の ShotNameFmt に書く形）。
+
+    冒頭ではまだ明細を読んでいないので、%Col1% のような変数にはできない。
+    {{…}} のまま書くと PAD が貼り付けを無視するおそれがある（生成時の点検でも警告になる）。
+    @列名@ にしておき、1 件ごとにその行の値へ置き換える（@ID@ などと同じ扱い）。"""
+    return _COL_MARK.sub(lambda m: "@" + m.group(1) + "@", str(shot))
+
+
+def _shot_cols_expand(shot: str, var: str, indent: str, cols: list) -> list:
+    """エビデンスのファイル名の @列名@ を、その行の列の値に置き換える行を返す。"""
+    out, seen = [], []
+    for m in _COL_MARK.finditer(str(shot)):
+        c = m.group(1)
+        if c in seen:
+            continue
+        seen.append(c)
+        out.append(f"{indent}Text.Replace.ReplaceText Text: {var} TextToFind: {_robin_str('@' + c + '@')} "
+                   f"IgnoreCase: False ReplaceWith: {_robin_str(_to_robin_var('{{' + c + '}}', cols))} "
+                   "ActivateEscapeSequences: False ComparisonType: Text.TextComparisonType.Ordinal "
+                   f"Result=> {var}")
+    return out
+
+
 def _json_path(base: str) -> str:
     """JSON の文字列に入れる Windows パス。区切り文字を重ねて渡す。
 
@@ -1911,6 +1938,10 @@ def parse_robin(text: str):
     if sets.get("Browser") in ("edge", "chrome"):
         opts["browser"] = sets["Browser"]
     shot = _robin_unstr(sets.get("ShotNameFmt", _DEFAULT_SHOT))
+    # 冒頭では {{列名}} を @列名@ にして書いているので戻す（@ID@ / @KEY@ / @STAMP@ はそのまま）
+    for _c in cols.values():
+        if _c not in ("ID", "KEY", "STAMP"):
+            shot = shot.replace("@" + _c + "@", "{{" + _c + "}}")
     if shot and shot != _DEFAULT_SHOT:
         opts["shotName"] = shot
     if _robin_unstr(sets.get("DetailsFile", "")).endswith("\\pad_result.csv"):
@@ -2700,7 +2731,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     _mcsv = details_path.replace("\\", "/").rstrip("/").split("/")[-1]
     A(f"#           明細CSV: {_mcsv}")
     A(f"#           BaseDir: {out_dir}")
-    A(f"#           エビデンス名: {shot_name}")
+    A(f"#           エビデンス名: {shot_fmt(shot_name)}")
     A(f"#           ダウンロード保存先: {_dl_dir}")
     A(f"# 備考：{datetime.now():%Y/%m/%d} 生成 ／ ブラウザー={browser}"
       f" ／ ドライバー自動取得={'有効' if auto_driver else '無効'}"
@@ -2829,8 +2860,9 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A("SET FullShot TO True")
     A("SET ShotDir TO $'''%BaseDir%'''")
     A("# エビデンスのファイル名。差し込みは @ID@（ID列）/ @KEY@（業務キー）/")
-    A("# @STAMP@（日時 yyyyMMdd_HHmmss）。1 件ごとにその行の値へ置き換わる。")
-    A(f"SET ShotNameFmt TO {_robin_str(shot_name)}")
+    A("# @STAMP@（日時 yyyyMMdd_HHmmss）、@列名@（明細のその列。例 @プロジェクト番号@）。")
+    A("# 1 件ごとにその行の値へ置き換わる。")
+    A(f"SET ShotNameFmt TO {_robin_str(shot_fmt(shot_name))}")
     A("# ダウンロードの受け取り先。落ちてきたファイルはここで名前を付け替える。")
     A(f"SET DlDir TO {_robin_str(_dl_dir)}")
     A("# 同じパスを JSON に入れる用。区切り文字を重ねてある。")
@@ -3508,6 +3540,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A(f"{inner}SET ShotName TO ShotNameFmt")
     for _ln in _name_expand(shot_name, "ShotName", inner):
         A(_ln)
+    for _ln in _shot_cols_expand(shot_name, "ShotName", inner, cols):
+        A(_ln)
     A(f"{inner}SET ShotPath TO $'''%ShotDir%\\\\%ShotName%.png'''")
     A(f"{inner}SET FailShot TO $'''%ShotDir%\\\\fail_%ShotName%.png'''")
     A(f"{inner}File.WriteText File: LogFile "
@@ -3919,8 +3953,8 @@ def main() -> None:
                         "生成後も Robin 冒頭の Browser を書き換えれば切り替えられる")
     p.add_argument("--shot-name", default="@ID@__@KEY@__@STAMP@",
                    help="エビデンスのファイル名（拡張子なし）。"
-                        "@ID@ / @KEY@ / @STAMP@ を差し込める。"
-                        "例: 【注文受諾】@ID@_〇〇株式会社")
+                        "@ID@ / @KEY@ / @STAMP@ と {{列名}} を差し込める。"
+                        "例: 【注文受諾】{{プロジェクト番号}}_〇〇株式会社")
     p.add_argument("--details-from-result", action="store_true",
                    help="明細として、前のバッチの結果 CSV（pad_result.csv）を読む。"
                         "登録側が capture で記録した番号をそのまま使うとき。"
