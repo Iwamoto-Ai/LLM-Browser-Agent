@@ -1736,3 +1736,22 @@ def test_flow_files_from_batch_options(tmp_path):
     r = subprocess.run([sys.executable, os.path.join(_HERE, "pad_webdriver_ref.py"), "--batch", str(bp),
                         "--robin", str(out)], capture_output=True, env=env)
     assert r.returncode != 0 and "detailsName" in r.stderr.decode("utf-8", errors="replace")
+
+
+def test_shot_name_with_columns(tmp_path):
+    """エビデンスのファイル名に {{列名}} を使える。冒頭は @列名@ の形で書き（{{…}} のままだと
+    貼り付けが無視されるおそれがあり、生成時の点検でも警告になった）、1 件ごとに列の値へ置き換える。"""
+    b = load_recording(_RICH)
+    out = pad.write_robin(b, r"C:\temp\d.csv", "番号", str(tmp_path / "s.robin.txt"),
+                          shot_name="【EDI証憑】{{番号}}_{{件名}}_{{番号}}_@STAMP@")
+    txt = open(out, encoding="utf-8").read()
+    assert "{{" not in txt.split("\n# ---------- 元のバッチ定義")[0]
+    assert "SET ShotNameFmt TO $'''【EDI証憑】@番号@_@件名@_@番号@_@STAMP@'''" in txt
+    reps = [ln.strip() for ln in txt.split("\n") if ln.strip().startswith("Text.Replace.ReplaceText Text: ShotName")]
+    assert len(reps) == 2                                  # 同じ列は 1 回だけ置き換える（全部まとめて置き換わる）
+    assert "TextToFind: $'''@番号@'''" in reps[0] and "ReplaceWith: $'''%Col1%'''" in reps[0]
+    assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
+    got, _ = pad.parse_robin(txt.split("\n# ---------- 元のバッチ定義")[0])
+    assert got["options"]["shotName"] == "【EDI証憑】{{番号}}_{{件名}}_{{番号}}_@STAMP@"
+    # {{列名}} の無い名前は今までどおり
+    assert "Text.Replace.ReplaceText Text: ShotName" not in _robin_no_embed(b, tmp_path)

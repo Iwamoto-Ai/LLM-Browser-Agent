@@ -93,6 +93,9 @@ const cases = [
   // 練習用の ID 列が無いと止まった）
   { batch: CHECK_BATCH, idCol: "番号", details: "C:\\parity_no_such_dir\\pad_result.csv", browser: "edge",
     py: ["--details-from-result"], js: { detailsFromResult: true }, label: "明細が前のフローの結果 CSV" },
+  { batch: "tests/fixtures/robin_parse_rich_batch.json", idCol: "番号", details: "C:\\temp\\d.csv", browser: "edge",
+    py: ["--shot-name", "【EDI証憑】{{番号}}_{{件名}}_@STAMP@"], js: { shotName: "【EDI証憑】{{番号}}_{{件名}}_@STAMP@" },
+    label: "エビデンスのファイル名に {{列名}}" },
   { batch: FLOW_BATCH, idCol: null, details: null, browser: "chrome",
     label: "フローの設定をバッチ定義から（明細ファイル名・ダウンロードのフォルダ名・ID 列）" },
   { batch: SITE_BATCH, idCol: "プロジェクト番号",
