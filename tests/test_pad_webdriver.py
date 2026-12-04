@@ -1755,3 +1755,49 @@ def test_shot_name_with_columns(tmp_path):
     assert got["options"]["shotName"] == "【EDI証憑】{{番号}}_{{件名}}_{{番号}}_@STAMP@"
     # {{列名}} の無い名前は今までどおり
     assert "Text.Replace.ReplaceText Text: ShotName" not in _robin_no_embed(b, tmp_path)
+
+
+def test_share_folder_copy(tmp_path):
+    """共有フォルダ（Box Drive・OneDrive など）へのコピー。書き方は実機の Box Drive で確かめた
+    （フォルダーが存在する場合・ファイルのコピー）。置けなくても件は成功のまま、理由と列に残す。"""
+    b = load_recording(_RICH)
+    b["options"].update({"shareFolder": "{{件名}}\\10.受注申請", "shareShots": True, "shareDownloads": True})
+    dls = [st for st in b["loop"] if st["type"] == "download"]
+    dls[0]["checkFile"] = {"cells": "L11", "rule": "nonempty"}
+    out = pad.write_robin(b, r"C:\temp\d.csv", "番号", str(tmp_path / "s.robin.txt"),
+                          share_root="~\\Box\\SalesforceV3\\商談")
+    txt = open(out, encoding="utf-8").read()
+    lines = [ln.strip() for ln in txt.split("\n")]
+    assert "SET ShareRoot TO $'''~\\\\Box\\\\SalesforceV3\\\\商談'''" in lines
+    assert "SET ShareFmt TO $'''@件名@\\\\10.受注申請'''" in lines
+    # 始める前に置き場所を確かめ、無ければ止める（~ はユーザーのフォルダに読み替える）
+    k = lines.index("IF ShareRoot = $'''''' THEN")
+    assert lines[k + 1] == "SET Halt TO True"
+    assert any("$env:USERPROFILE" in ln for ln in lines[k:k + 8])
+    assert k < lines.index("IF ProxyAuto THEN")
+    # 結果 CSV のいちばん右に「共有フォルダ」の列。成功の行の理由には置けなかったことが入る
+    head = next(ln for ln in lines if "結果,理由,エビデンス,実行日時" in ln)
+    assert ",共有フォルダ'''" in head
+    ok = next(ln for ln in lines if ",成功," in ln and "TextToWrite" in ln)
+    assert ',成功,"%ShareWarn%","%ShotPath%"' in ok
+    # コピーはエビデンスとダウンロード。確かめで外れた（_NG）ファイルは置かない
+    assert sum(ln.startswith("File.Copy Files: ShotPath Destination: ShareDir") for ln in lines) >= 1
+    copies = [i for i, ln in enumerate(lines) if ln.startswith("File.Copy Files: DlRenamed Destination: ShareDir")]
+    assert len(copies) == len(dls)
+    assert "IF ChkErr = $'''''' THEN" in lines[copies[0] - 4:copies[0]]
+    assert "File.Copy" not in "\n".join(lines[:k])            # 置き場所を確かめる前にはコピーしない
+    assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
+    # 読み解くと設定が戻る（置き場所は PC の設定なので戻さない）。作り直しても同じ
+    body = txt.split("\n# ---------- 元のバッチ定義")[0]
+    got, _ = pad.parse_robin(body)
+    assert got["options"]["shareFolder"] == "{{件名}}\\10.受注申請"
+    assert got["options"]["shareShots"] is True and got["options"]["shareDownloads"] is True
+    again = pad.write_robin(got, r"C:\temp\d.csv", "番号", str(tmp_path / "t.robin.txt"),
+                            share_root="~\\Box\\SalesforceV3\\商談")
+    assert open(again, encoding="utf-8").read().split("\n# ---------- 元のバッチ定義")[0] == body
+    # 置くフォルダが無い・フルパス・置くものが無いときはコピーしない
+    for o in ({"shareFolder": ""}, {"shareFolder": "C:\\Users\\x\\Box"},
+              {"shareFolder": "a", "shareShots": False, "shareDownloads": False}):
+        b2 = load_recording(_RICH)
+        b2["options"].update(o)
+        assert "ShareRoot" not in _robin_no_embed(b2, tmp_path)
