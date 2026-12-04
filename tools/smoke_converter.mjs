@@ -414,6 +414,48 @@ for (const key of ["setup", "loop", "recover"]) {
   d.getElementById("resetAll").click();
 }
 
+// ダウンロードのファイル名: 振り分けの表の「ファイル名」に録画の名前が見え、空にするとエビデンスのファイル名にそろう
+{
+  d.getElementById("resetAll").click();
+  const input = d.getElementById("batchFile");
+  const bj = fs.readFileSync("recordings/edi2_fetch_batch.json", "utf8");
+  Object.defineProperty(input, "files", { value: [new dom.window.File([bj], "fetch.json")], configurable: true });
+  input.dispatchEvent(new dom.window.Event("change"));
+  await new Promise((res) => setTimeout(res, 300));
+  const t = d.getElementById("assignTable");
+  const dl = [...t.querySelectorAll(".dlChk")].find((el) => el.checked);
+  const i = dl.dataset.i;
+  const box = t.querySelector('.dlNameRow[data-i="' + i + '"]');
+  const txt = t.querySelector('.dlTxt[data-i="' + i + '"]');
+  if (!box || box.hidden || txt.value.indexOf("{{プロジェクト番号}}") < 0) {
+    errors.push("ダウンロードの行に録画のファイル名が見えない: " + (txt && txt.value));
+  }
+  d.getElementById("shotName").value = "【検収】@ID@_@KEY@";
+  t.querySelector('.dlNameClear[data-i="' + i + '"]').click();
+  if (txt.value !== "") { errors.push("「エビデンスのファイル名にそろえる」で欄が空にならない"); }
+  d.getElementById("makeBatch").click();
+  d.getElementById("run").click();
+  await new Promise((res) => setTimeout(res, 100));
+  let out = d.getElementById("out").value;
+  if (out.indexOf("SET DlName TO $'''【検収】@ID@_@KEY@'''") < 0 ||
+      out.indexOf("Text.Replace.ReplaceTextWithRegex Text: DlName TextToFind: $'''@ID@'''") < 0) {
+    errors.push("空にしたダウンロードの名前がエビデンスのファイル名にならない");
+  }
+  // 名前を書くとそちらが使われ、埋め込みにも入る
+  txt.value = "検収状況_@ID@";
+  txt.dispatchEvent(new dom.window.Event("input"));
+  d.getElementById("makeBatch").click();
+  d.getElementById("run").click();
+  await new Promise((res) => setTimeout(res, 100));
+  out = d.getElementById("out").value;
+  const back = dom.window.PadConvert.extractBatchFromRobin(out).batch;
+  const bdl = back && back.loop.find((st) => st.type === "download");
+  if (out.indexOf("SET DlName TO $'''検収状況_@ID@'''") < 0 || !bdl || bdl.name !== "検収状況_@ID@") {
+    errors.push("書いたダウンロードの名前が Robin・埋め込みに入らない");
+  }
+  d.getElementById("resetAll").click();
+}
+
 // 背景色を固定したメッセージ欄に文字色が付いているか（ダークモードで白文字になる事故の防止）
 const css = [...d.querySelectorAll("style")].map((s) => s.textContent).join("\n");
 for (const cls of [".warn", ".err", ".ok"]) {

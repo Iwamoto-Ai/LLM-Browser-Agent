@@ -177,7 +177,8 @@
   <div class="subhead">ファイルの名前</div>
   <div><label for="shotName">エビデンスのファイル名</label>
     <input type="text" id="shotName" value="@ID@__@KEY@__@STAMP@">
-    <span class="hint">@ID@ / @KEY@ / @STAMP@ を差し込める</span></div>
+    <span class="hint">@ID@ / @KEY@ / @STAMP@ を差し込める。ダウンロードしたファイルの名前は、
+      振り分けの表のダウンロードの行の「ファイル名」で決まる（空ならこの名前と同じ）</span></div>
   <div><label for="downloadFolder">ダウンロードのフォルダ名</label>
     <input type="text" id="downloadFolder" value="" placeholder="例: download_EDI_A（空なら download）">
     <span class="hint">BaseDir の下のフォルダ名。ログや結果 CSV と同じ場所にしないこと</span>
@@ -4918,10 +4919,17 @@ root.PadConvert = {
       if (isAct) {
         dl = '<input type="checkbox" class="dlChk" data-i="' + i + '"' + off +
              (as.dl ? " checked" : "") + '>' +
-             ' <input type="text" class="dlTxt" data-i="' + i + '" size="28"' +
-             ' placeholder="空ならエビデンス名と同じ"' +
-             ' value="' + (as.dlName || "") + '"' + off +
-             (as.dl ? "" : " hidden") + ">" +
+             // 落ちてきたファイルに付ける名前。録画の名前が入っていることがあるので、見える形で出す
+             '<div class="dlNameRow" data-i="' + i + '" style="min-width:280px"' + (as.dl ? "" : " hidden") + '>' +
+             '<span style="font-size:12px">ファイル名</span> ' +
+             '<input type="text" class="dlTxt" data-i="' + i + '" style="width:100%;box-sizing:border-box"' +
+             ' placeholder="空ならエビデンスのファイル名と同じ"' +
+             ' title="@ID@ / @KEY@ / @STAMP@ と {{列名}} を差し込める。空なら「エビデンスのファイル名」と同じ名前（拡張子はそのまま）"' +
+             ' value="' + attr(as.dlName || "") + '"' + off + ">" +
+             '<button type="button" class="dlNameClear" data-i="' + i + '" style="font-size:11px;padding:1px 6px"' + off +
+             ' title="この欄を空にして、「エビデンスのファイル名」と同じ名前にする">エビデンスのファイル名にそろえる</button>' +
+             '<div class="hint" style="font-size:11px">@ID@ / @KEY@ / @STAMP@ / {{列名}} を差し込める。空なら「エビデンスのファイル名」と同じ</div>' +
+             "</div>" +
              '<label class="dlLink" data-i="' + i + '"' + (as.dl ? "" : " hidden") +
              ' style="font-weight:normal" title="押すとファイルが 2 つ落ちる・認証エラーの' +
              'ファイルが落ちる画面では、こちらにする（右クリックの「名前を付けてリンク先を保存」と同じ）">' +
@@ -5019,7 +5027,7 @@ root.PadConvert = {
       el.addEventListener("change", function () {
         var i = +el.dataset.i;
         recAssign[i].dl = el.checked;
-        var txt = $("assignTable").querySelector('.dlTxt[data-i="' + i + '"]');
+        var txt = $("assignTable").querySelector('.dlNameRow[data-i="' + i + '"]');
         if (txt) { txt.hidden = !el.checked; }
         var lk = $("assignTable").querySelector('.dlLink[data-i="' + i + '"]');
         if (lk) { lk.hidden = !el.checked; }
@@ -5063,6 +5071,15 @@ root.PadConvert = {
     Array.prototype.forEach.call(q(".dlTxt"), function (el) {
       el.addEventListener("input", function () {
         recAssign[+el.dataset.i].dlName = el.value;
+        batchReady = false;
+      });
+    });
+    Array.prototype.forEach.call(q(".dlNameClear"), function (el) {
+      el.addEventListener("click", function () {
+        var i = +el.dataset.i;
+        recAssign[i].dlName = "";
+        var t = $("assignTable").querySelector('.dlTxt[data-i="' + i + '"]');
+        if (t) { t.value = ""; }
         batchReady = false;
       });
     });
