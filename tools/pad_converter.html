@@ -5567,6 +5567,15 @@ root.PadConvert = {
 
   // 前回この PC で入れたパスを戻す。空欄のところだけ埋める。
   loadPcSettings();
+  // PAD 実行 PC の設定は、入力したらすぐ覚える（変換しないで閉じても残るように）。
+  // 読み込んだあとに付けるので、読み込みで上書きすることはない
+  PC_KEYS.forEach(function (k) {
+    if ($(k)) {
+      $(k).addEventListener("input", savePcSettings);
+      $(k).addEventListener("change", savePcSettings);
+    }
+  });
+  PC_CHECKS.forEach(function (k) { if ($(k)) { $(k).addEventListener("change", savePcSettings); } });
   syncSwitches();
 })();
 </script>
