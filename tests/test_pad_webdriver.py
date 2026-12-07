@@ -1784,7 +1784,12 @@ def test_share_folder_copy(tmp_path):
     assert sum(ln.startswith("File.Copy Files: ShotPath Destination: ShareDir") for ln in lines) >= 1
     copies = [i for i, ln in enumerate(lines) if ln.startswith("File.Copy Files: DlRenamed Destination: ShareDir")]
     assert len(copies) == len(dls)
-    assert "IF ChkErr = $'''''' THEN" in lines[copies[0] - 4:copies[0]]
+    assert "IF ChkErr = $'''''' THEN" in lines[copies[0] - 25:copies[0]]
+    # Box Drive などは開いたことのないフォルダをあとから読む。見つからなければ中を見に行き、待って確かめ直す
+    j = lines.index("LOOP WHILE ShareFound = False AND ShareTry < %d" % pad.SHARE_FIND_TRIES)
+    assert lines[j + 1] == "IF (Folder.IfFolderExists.Exists Path: ShareDir) THEN"
+    assert lines[j + 6].startswith("Folder.GetFiles Folder: ShareDir ") and lines[j + 7] == "ON ERROR"
+    assert "WAIT 2" in lines[j:j + 14] and lines[copies[0] - 2] == "IF ShareFound THEN"
     assert "File.Copy" not in "\n".join(lines[:k])            # 置き場所を確かめる前にはコピーしない
     assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
     # 読み解くと設定が戻る（置き場所は PC の設定なので戻さない）。作り直しても同じ

@@ -1312,15 +1312,38 @@ function robinShareDir(fmt, cols, ind) {
              ind + "SET ShareWarn TO " + robinStr("")]);
 }
 
+var SHARE_FIND_TRIES = 5;
+
+// 共有フォルダ（ShareDir）があるかを確かめる（_robin_share_find と同じ）。Box Drive などは、開いたことの
+// ないフォルダをあとから読みに行くので、見つからないときは中を見に行き、少し待って確かめ直す
+function robinShareFind(ind) {
+  var i2 = ind + "    ", i3 = ind + "        ";
+  return [ind + "SET ShareFound TO False",
+          ind + "SET ShareTry TO 0",
+          ind + "LOOP WHILE ShareFound = False AND ShareTry < " + SHARE_FIND_TRIES,
+          i2 + "IF (Folder.IfFolderExists.Exists Path: ShareDir) THEN",
+          i3 + "SET ShareFound TO True",
+          i2 + "ELSE",
+          i3 + "# 開いたことのないフォルダは、中を見に行くと読み込まれる。少し待って確かめ直す",
+          i3 + "SET ShareListErr TO False",
+          i3 + folderGetSorted("ShareDir", "$" + Q_ + "*.*" + Q_, "ShareList")]
+    .concat(robinOnError(i3, "ShareListErr"))
+    .concat([i3 + "WAIT 2",
+             i3 + "SET ShareTry TO ShareTry + 1",
+             i2 + "END",
+             ind + "END"]);
+}
+
 function robinShareCopy(files, ind) {
   var cap = GEN.shareCap;
   if (!cap) { return []; }
   var i2 = ind + "    ", i3 = ind + "        ", i4 = ind + "            ";
-  return [ind + "# 共有フォルダへコピーする（置けなくても件は成功のまま、理由に残す）",
-          ind + "IF (Folder.IfFolderExists.Exists Path: ShareDir) THEN",
+  return [ind + "# 共有フォルダへコピーする（置けなくても件は成功のまま、理由に残す）"]
+    .concat(robinShareFind(ind))
+    .concat([ind + "IF ShareFound THEN",
           i2 + "SET ShareErr TO False",
           i2 + "File.Copy Files: " + files + " Destination: ShareDir IfFileExists: File.IfExists.Overwrite " +
-            "CopiedFiles=> ShareCopied"]
+            "CopiedFiles=> ShareCopied"])
     .concat(robinOnError(i2, "ShareErr"))
     .concat([i2 + "IF ShareErr THEN",
              i3 + "SET ShareWarn TO " + robinStr("共有フォルダに置けませんでした（コピーに失敗）：%ShareDir%"),

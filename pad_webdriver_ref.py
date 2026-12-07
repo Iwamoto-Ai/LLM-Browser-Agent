@@ -961,6 +961,33 @@ def _robin_share_dir(fmt: str, cols: list, ind: str) -> list:
     return out
 
 
+SHARE_FIND_TRIES = 5
+
+
+def _robin_share_find(ind: str) -> list:
+    """共有フォルダ（ShareDir）があるかを確かめる。見つかれば ShareFound = True。
+
+    Box Drive などは、その PC で開いたことのないフォルダを、あとから読みに行く。実機で、
+    チームメンバーの PC で開いたことのない商談フォルダが「無い」と判定され、置けなかった
+    （エクスプローラーでは開けた）。見つからないときは、中を見に行って読み込ませ、
+    少し待ってから確かめ直す（最大 SHARE_FIND_TRIES 回）。"""
+    i2, i3 = ind + "    ", ind + "        "
+    return ([f"{ind}SET ShareFound TO False",
+             f"{ind}SET ShareTry TO 0",
+             f"{ind}LOOP WHILE ShareFound = False AND ShareTry < {SHARE_FIND_TRIES}",
+             f"{i2}IF (Folder.IfFolderExists.Exists Path: ShareDir) THEN",
+             f"{i3}SET ShareFound TO True",
+             f"{i2}ELSE",
+             f"{i3}# 開いたことのないフォルダは、中を見に行くと読み込まれる。少し待って確かめ直す",
+             f"{i3}SET ShareListErr TO False",
+             f"{i3}" + _folder_get_sorted("ShareDir", "$" + Q_ + "*.*" + Q_, "ShareList")]
+            + _robin_on_error(i3, "ShareListErr")
+            + [f"{i3}WAIT 2",
+               f"{i3}SET ShareTry TO ShareTry + 1",
+               f"{i2}END",
+               f"{ind}END"])
+
+
 def _robin_share_copy(files: str, ind: str) -> list:
     """ファイルを共有フォルダへコピーする（同じ名前は上書き）。実機の Box Drive で確かめた書き方。
 
@@ -971,8 +998,9 @@ def _robin_share_copy(files: str, ind: str) -> list:
     if not cap:
         return []
     i2, i3, i4 = ind + "    ", ind + "        ", ind + "            "
-    return ([f"{ind}# 共有フォルダへコピーする（置けなくても件は成功のまま、理由に残す）",
-             f"{ind}IF (Folder.IfFolderExists.Exists Path: ShareDir) THEN",
+    return ([f"{ind}# 共有フォルダへコピーする（置けなくても件は成功のまま、理由に残す）"]
+            + _robin_share_find(ind)
+            + [f"{ind}IF ShareFound THEN",
              f"{i2}SET ShareErr TO False",
              f"{i2}File.Copy Files: {files} Destination: ShareDir IfFileExists: File.IfExists.Overwrite "
              "CopiedFiles=> ShareCopied"]
