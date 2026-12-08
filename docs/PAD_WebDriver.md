@@ -471,14 +471,7 @@ PAD のフローは内部的に **Robin 言語**で表現されており、フ�
 JSON を一度も見ずに、選ぶだけでバッチ定義を作れる。
 
 <div align="center"> 
-  <img src="SS_pad_converter_html_2.png"
-    style="
-       border: 8px solid #444444;
-       border-radius: 10px;
-       box-shadow: 0 4px 12px rgba(0,0,0,0.3);
-       max-width: 100%;
-       box-sizing: border-box;
-  " > 
+  <img src="SS_pad_converter_html_2.png" style="border: 10px solid black;"> 
 </div>
 
 | 列 | すること |
@@ -824,14 +817,7 @@ PM9000000002,900000000002,skip     ← skip 列に何か書くとこの行は飛
 
 
 <div align="center"> 
-  <img src="SS_pad_converter_html_1.png"
-    style="
-       border: 8px solid #444444;
-       border-radius: 10px;
-       box-shadow: 0 4px 12px rgba(0,0,0,0.3);
-       max-width: 100%;
-       box-sizing: border-box;
-  " > 
+  <img src="SS_pad_converter_html_1.png" style="border: 10px solid black;"> 
 </div>
 
 
