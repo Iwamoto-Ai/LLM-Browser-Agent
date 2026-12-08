@@ -47,10 +47,13 @@ Power Automate Desktop 無料版（PAD）は、プログラム言語で開発す
 
 **失敗した行だけをもう一度流せます。** 全部やり直す必要はありません。
 
+
+---
 ---
 
+
 ## 📖 目次
-<br><br>
+<br>
 **はじめに** <br>
 [💡Power Automate Desktop 無料版 (PAD) 標準の録画機能との違い](#power-automate-desktop-無料版-pad-標準の録画機能との違い) / [🧭 全体像](#-全体像)
 <br><br>
