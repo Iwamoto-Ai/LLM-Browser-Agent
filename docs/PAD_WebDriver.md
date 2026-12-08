@@ -25,7 +25,7 @@ Power Automate Desktop 無料版（PAD）は、プログラム言語で開発す
 
 ```
 なれた1人が代表して
-① 1 件ぶんの操作をブラウザーで録画する（Chrome / Edge の標準機能）
+① 1 件分の操作をブラウザーで録画する（Chrome / Edge の標準機能）
 ② 変換器に読み込ませて、PAD に貼るコードを作る
 
 使うだけの人はここから
@@ -50,27 +50,28 @@ Power Automate Desktop 無料版（PAD）は、プログラム言語で開発す
 ---
 
 ## 📖 目次
-<br>
+<br><br>
 **はじめに** <br>
 [💡Power Automate Desktop 無料版 (PAD) 標準の録画機能との違い](#power-automate-desktop-無料版-pad-標準の録画機能との違い) / [🧭 全体像](#-全体像)
-<br>
+<br><br>
 **準備** <br>
 　[🛠️ 事前準備](#-事前準備) / [🔄 自動 WebDriver 取得更新機能](#-自動-webdriver-取得更新機能) / [🌐 プロキシ経由でインターネットへ出る環境（企業のネット環境に多い）](#-プロキシ経由でインターネットへ出る環境企業のネット環境に多い) / [📄 明細の CSV について](#-明細の-csv-について) / [📗 明細を Excel（.xlsx）で渡す](#-明細を-excelxlsxで渡す)
-<br>
+<br><br>
 **使い方** <br>
 　[🤖 録画JSONファイルをPADコード(Robin)へ変換する](#-録画jsonファイルをpadコードrobinへ変換する)
-<br>
+<br><br>
 **運用** <br>
 　[🔐 資格情報の扱い](#-資格情報の扱い) / [手動ログイン](#手動ログイン) / [📊 結果 CSV と再実行](#-結果-csv-と再実行) / [🔗 登録後に発行された番号を結果CSVへ記録し次のバッチへ渡す](#-登録後に発行された番号を結果csvへ記録し次のバッチへ渡す) / [📥 エビデンスがファイルで届く場合](#-エビデンスがファイルで届く場合) / [📸 エビデンス（スクリーンショット）](#-エビデンススクリーンショット)
-<br>
+<br><br>
 **練習** <br>
 　[🚚 練習できる業務フロー](#-練習できる業務フロー) / [🧪 実環境が無くても練習できる](#-実環境が無くても練習できる) / [📦 サンプル](#-サンプル)
-<br>
+<br><br>
 **困ったとき** <br>
 　[❓ うまくいかないとき](#-うまくいかないとき) / [⚠️ 制約](#-制約)
-<br>
+<br><br>
 **上級者向け** <br>
 　[🧑‍💻 上級者向け](#-上級者向け)
+
 
 ---
 ---
@@ -470,9 +471,11 @@ PAD のフローは内部的に **Robin 言語**で表現されており、フ�
 **ブラウザ版の変換器に録画 JSON を読み込ませると、「1-2. 操作の振り分け」が出る。**
 JSON を一度も見ずに、選ぶだけでバッチ定義を作れる。
 
-<div align="center"> 
-  <img src="SS_pad_converter_html_2.png" style="border: 10px solid black;"> 
-</div>
+
+<br>
+<div align="center"><kbd><img src="SS_pad_converter_html_2.png"></kbd></div>
+<br>
+
 
 | 列 | すること |
 | --- | --- |
@@ -816,9 +819,9 @@ PM9000000002,900000000002,skip     ← skip 列に何か書くとこの行は飛
 #### 一般ユーザー向け: ブラウザ版 `pad_converter.html`　　※ Python などの開発ツール不要
 
 
-<div align="center"> 
-  <img src="SS_pad_converter_html_1.png" style="border: 10px solid black;"> 
-</div>
+<br>
+<div align="center"><kbd><img src="SS_pad_converter_html_1.png"></kbd></div>
+<br>
 
 
 1. 録画 JSON
