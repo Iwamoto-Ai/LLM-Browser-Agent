@@ -80,7 +80,7 @@ Python 版との対応:
 | `--max-items` | カウンタ変数 + 「If」 |
 | `setup` / `loop` / `recover` | 同じ 3 部構成（サブフローに分けてもよい） |
 | 失敗しても次の件へ | `FailOnErrorStatus: False` + `ok` 判定 + `NEXT LOOP` |
-| `--retry-from` | 結果 CSV を明細として読み直す（`RetryMode`） |
+| `--retry-from` | 流し始めに前回の結果 CSV を見てダイアログで聞く（［はい］で `RetryMode`。成功した件は前回の記録を残す） |
 | 進捗表示 | 「テキストをファイルに書き込む」 |
 | 結果 CSV | 「テキストをファイルに書き込む」（追記） |
 | エビデンスのスクショ | WebDriver の `/screenshot` + 「Base64 をファイルに変換する」 |

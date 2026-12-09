@@ -178,13 +178,26 @@
   <div><label for="detailsFromResult">明細の読み込み元</label>
     <label style="font-weight:normal">
       <input type="checkbox" id="detailsFromResult">
-      前のバッチの結果 CSV（pad_result.csv）を明細にする</label>
-    <span class="hint">登録側が記録した要求 ID などを使うとき。結果は pad_result_2.csv へ。オンのあいだは明細ファイル名を使わない</span></div>
+      前のフローの結果 CSV を明細にする</label>
+    <span class="hint">登録側が記録した要求 ID などを使うとき。オンのあいだは明細ファイル名を使わない</span></div>
+  <div><label for="sourceResult">読む結果ファイル名</label>
+    <input type="text" id="sourceResult" value="" placeholder="例: pad_result_3_要求ID発行.csv（空なら pad_result.csv）">
+    <span class="hint">「前のフローの結果 CSV を明細にする」のとき、どのフローの結果を読むか。前のフローの「このフローの結果ファイル名」と同じにする</span>
+    <div class="warn" id="sourceResultWarn" hidden></div></div>
   <div class="subhead">ファイルの名前</div>
   <div><label for="shotName">エビデンスのファイル名</label>
     <input type="text" id="shotName" value="@ID@__@KEY@__@STAMP@">
     <span class="hint">@ID@ / @KEY@ / @STAMP@ と {{列名}}（明細の列。例 {{プロジェクト番号}}）を差し込める。ダウンロードしたファイルの名前は、
       振り分けの表のダウンロードの行の「ファイル名」で決まる（空ならこの名前と同じ）</span></div>
+  <div><label for="resultName">このフローの結果ファイル名</label>
+    <input type="text" id="resultName" value="" placeholder="例: pad_result_3_要求ID発行.csv（空なら pad_result.csv）">
+    <span class="hint">BaseDir に出す結果 CSV の名前。フローごとに分けると、別のフローを流しても前の結果が上書きされない。
+      流し始めに、この結果に「失敗」「未実行」があれば、その件だけ流し直すかを聞く</span>
+    <div class="warn" id="resultNameWarn" hidden></div></div>
+  <div><label for="carryCols">結果 CSV に引き継ぐ明細の列</label>
+    <input type="text" id="carryCols" value="" placeholder="例: 商談名（複数なら 商談名,案件名）">
+    <span class="hint">明細のこの列を、結果 CSV のいちばん右にそのまま残す。次のフローが結果 CSV を明細にするとき、
+      {{商談名}} のように使える</span></div>
   <div><label for="downloadFolder">ダウンロードのフォルダ名</label>
     <input type="text" id="downloadFolder" value="" placeholder="例: download_EDI_A（空なら download）">
     <span class="hint">BaseDir の下のフォルダ名。ログや結果 CSV と同じ場所にしないこと</span>
@@ -831,6 +844,38 @@ function flowFiles(batch, outDir, details, downloadDir, idCol) {
   return { details: details || "", downloadDir: downloadDir || "", idCol: idCol || "" };
 }
 
+// 結果 CSV の名前（result_files と同じ）。BaseDir からの名前で、.csv が無ければ付ける
+var RESULT_DEFAULT = "pad_result.csv";
+var RESULT_DEFAULT_2 = "pad_result_2.csv";
+
+function csvName(v) {
+  var t = baseRel(v);
+  if (t && t.toLowerCase().slice(-4) !== ".csv") { t += ".csv"; }
+  return t;
+}
+
+// このフローの結果 CSV と、前のフローの結果 CSV（明細にするとき読む）の名前
+function resultFiles(batch, fromResult) {
+  var o = (batch && batch.options) || {};
+  var src = csvName(o.sourceResult) || RESULT_DEFAULT;
+  var own = csvName(o.resultName) || (fromResult ? RESULT_DEFAULT_2 : RESULT_DEFAULT);
+  if (fromResult && own.toLowerCase() === src.toLowerCase()) { own = own.slice(0, -4) + "_2.csv"; }
+  return { own: own, src: src };
+}
+
+// 結果 CSV に引き継ぐ明細の列（carry_cols と同じ）
+function carryCols(batch) {
+  var raw = ((batch && batch.options) || {}).carryCols || "";
+  var items = Array.isArray(raw) ? raw : String(raw).split(/[,、，]/);
+  var ok = new RegExp("^" + WORD + "+$", "u");
+  var out = [];
+  items.forEach(function (c) {
+    c = String(c).trim();
+    if (c && ok.test(c) && out.indexOf(c) < 0) { out.push(c); }
+  });
+  return out;
+}
+
 function windowSize(setup, winW, winH, opts) {
   var vw = {};
   opts = opts || {};
@@ -1138,6 +1183,130 @@ var DL_RENAME_TRIES = 5;
 // _robin_rename_retry と同じ）。落ちた直後はブラウザーがつかんでいることがあるので、1 秒おきに数回試す
 // 明細（CSV）に使う列がそろっているか、繰り返しを始める前に確かめる（pad_webdriver_ref.py の
 // _robin_check_columns と同じ）。1 行目を文字で読み、「,列名,」を消して変わらなければ無い。足りなければ Halt
+// 流し始めに前回の結果 CSV を見て、失敗・未実行の件だけ流し直すかを聞く（_robin_retry_ask と同じ）
+var RETRY_FIXED = ["結果", "理由", "エビデンス", "実行日時"];
+
+function retryCapCols(idCol, caps) {
+  return caps.filter(function (c) { return RETRY_FIXED.indexOf(c) < 0 && c !== idCol; });
+}
+
+function robinRetryAsk(idCol, caps, resName) {
+  var i1 = "    ", i2 = "        ", i3 = "            ", i4 = "                ";
+  var Q = "\'\'\'";
+  var logTail = " AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8";
+  var need = [idCol].concat(RETRY_FIXED, retryCapCols(idCol, caps));
+  var out = ["# ---------- 前回の結果を見て、失敗・未実行の件だけ流し直すかを聞く ----------",
+             "# 結果 CSV（" + resName + "）に「失敗」か「未実行」の行があれば、流し始めに聞く。",
+             "#   ［はい］その件だけ流す（前回「成功」した件は、前回の記録をそのまま残す）",
+             "#   ［いいえ］明細の最初から流す　［キャンセル］流さずにやめる",
+             "# 無ければ聞かずに最初から流す。前回の結果の列が今のフローと違うときも聞かない",
+             "SET PrevOkIds TO " + robinStr(","),
+             "SET KeptCount TO 0",
+             "IF Halt = False THEN",
+             i1 + "IF (File.IfFile.Exists File: ResultFile) THEN",
+             i2 + "SET PrevErr TO False",
+             i2 + "SET PrevMiss TO False",
+             i2 + "File.ReadTextFromFile.ReadTextAsList File: ResultFile " +
+               "Encoding: File.TextFileEncoding.UTF8 Contents=> PrevLines"];
+  out = out.concat(robinOnError(i2, "PrevErr"));
+  out.push(i2 + "IF PrevErr = False THEN",
+           i3 + "IF PrevLines.Count = 0 THEN",
+           i4 + "SET PrevMiss TO True",
+           i3 + "ELSE",
+           i4 + "SET PrevHead TO $" + Q + ",%PrevLines[0]%," + Q);
+  need.forEach(function (c) {
+    out.push(i4 + "Text.Replace.ReplaceText Text: PrevHead TextToFind: " + robinStr("," + c + ",") +
+               " IgnoreCase: False ReplaceWith: $" + Q + "%\'\'%" + Q + " ActivateEscapeSequences: False " +
+               "ComparisonType: Text.TextComparisonType.Ordinal Result=> PrevRep",
+             i4 + "IF PrevRep = PrevHead THEN",
+             i4 + "    SET PrevMiss TO True",
+             i4 + "END");
+  });
+  out.push(i3 + "END",
+           i3 + "IF PrevMiss THEN",
+           i4 + "File.WriteText File: LogFile TextToWrite: " +
+             robinStr("前回の結果（%ResultFile%）の列が今のフローと違うので、再実行は聞かずに最初から流します") + logTail,
+           i3 + "ELSE",
+           i4 + "File.ReadFromCSVFile.ReadCSV CSVFile: ResultFile " +
+             "Encoding: File.CSVEncoding.UTF8 TrimFields: True " +
+             "FirstLineContainsColumnNames: True " +
+             "ColumnsSeparator: File.CSVColumnsSeparator.Comma CSVTable=> PrevRows");
+  out = out.concat(robinOnError(i4, "PrevErr"));
+  out.push(i3 + "END",
+           i2 + "END",
+           i2 + "IF PrevErr = False AND PrevMiss = False THEN",
+           i3 + "SET PrevNg TO 0",
+           i3 + "SET PrevUndone TO 0",
+           i3 + "LOOP FOREACH PrevRow IN PrevRows",
+           i4 + "SET PrevId TO PrevRow['" + idCol + "']",
+           i4 + "SET PrevRes TO PrevRow['結果']",
+           i4 + "IF PrevRes = " + robinStr("失敗") + " THEN",
+           i4 + "    SET PrevNg TO PrevNg + 1",
+           i4 + "END",
+           i4 + "IF PrevRes = " + robinStr("未実行") + " THEN",
+           i4 + "    SET PrevUndone TO PrevUndone + 1",
+           i4 + "END",
+           i4 + "IF PrevRes = " + robinStr("成功") + " THEN",
+           i4 + "    SET PrevOkIds TO $" + Q + "%PrevOkIds%%PrevId%," + Q,
+           i4 + "END",
+           i3 + "END",
+           i3 + "SET PrevTodo TO PrevNg + PrevUndone",
+           i3 + "IF PrevTodo > 0 THEN",
+           i4 + "Display.ShowMessageDialog.ShowMessage Title: " + robinStr("前回の結果") + " Message: " +
+             robinStr("前回の結果（" + resName + "）に、失敗 %PrevNg% 件・未実行 %PrevUndone% 件があります。" +
+                      "その件だけ流し直しますか？\n\n" +
+                      "［はい］失敗・未実行の件だけ（成功した件は前回の記録を残す）\n" +
+                      "［いいえ］明細の最初から\n" +
+                      "［キャンセル］やめる") +
+             " Icon: Display.Icon.Question Buttons: Display.Buttons.YesNoCancel " +
+             "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> RetryAns",
+           i4 + "IF RetryAns = " + robinStr("Yes") + " THEN",
+           i4 + "    SET RetryMode TO True",
+           i4 + "    File.WriteText File: LogFile TextToWrite: " +
+             robinStr("再実行：前回の失敗 %PrevNg% 件・未実行 %PrevUndone% 件だけ流す") + logTail,
+           i4 + "END",
+           i4 + "IF RetryAns = " + robinStr("Cancel") + " THEN",
+           i4 + "    SET Halt TO True",
+           i4 + "    SET HaltReason TO " + robinStr("前回の結果を見て、流すのをやめました（キャンセル）"),
+           i4 + "END",
+           i3 + "END",
+           i2 + "END",
+           i1 + "END",
+           "END");
+  return out;
+}
+
+// 再実行のとき、前回「成功」した件は流さずに、前回の記録をそのまま書く（_robin_retry_keep と同じ）
+function robinRetryKeep(idCol, caps, carryVals, ind) {
+  var i2 = ind + "    ", i3 = ind + "        ", i4 = ind + "            ";
+  var Q = "\'\'\'";
+  var vals = RETRY_FIXED.slice(1).concat(retryCapCols(idCol, caps));
+  var out = [ind + "# 再実行では、前回「成功」した件は流さずに、前回の記録をそのまま残す",
+             ind + "IF RetryMode THEN",
+             i2 + "Text.Replace.ReplaceText Text: PrevOkIds TextToFind: " + robinStr(",%RowId%,") +
+               " IgnoreCase: False ReplaceWith: $" + Q + "%\'\'%" + Q + " ActivateEscapeSequences: False " +
+               "ComparisonType: Text.TextComparisonType.Ordinal Result=> PrevOkRep",
+             i2 + "IF PrevOkRep <> PrevOkIds THEN"];
+  vals.forEach(function (_c, k) { out.push(i3 + "SET PrevV" + (k + 1) + " TO " + robinStr("")); });
+  out.push(i3 + "LOOP FOREACH PrevRow IN PrevRows",
+           i4 + "SET PrevId TO PrevRow['" + idCol + "']",
+           i4 + "IF PrevId = RowId THEN");
+  vals.forEach(function (c, k) { out.push(i4 + "    SET PrevV" + (k + 1) + " TO PrevRow['" + c + "']"); });
+  out.push(i4 + "    EXIT LOOP",
+           i4 + "END",
+           i3 + "END",
+           i3 + "SET KeptCount TO KeptCount + 1");
+  var line = "%RowId%,%RowKey%,成功,\"%PrevV1%\",\"%PrevV2%\",%PrevV3%";
+  for (var k = 3; k < vals.length; k++) { line += ",\"%PrevV" + (k + 1) + "%\""; }
+  line += carryVals;
+  out.push(i3 + "File.WriteText File: ResultFile TextToWrite: $" + Q + line + Q + " " +
+             "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8",
+           i3 + "NEXT LOOP",
+           i2 + "END",
+           ind + "END");
+  return out;
+}
+
 function robinCheckColumns(cols, fromResult, ind) {
   var need = [];
   cols.concat(fromResult ? ["結果"] : ["skip"]).forEach(function (c) {
@@ -1148,7 +1317,7 @@ function robinCheckColumns(cols, fromResult, ind) {
   var out = [ind + "# 使う列がそろっているか、始める前に確かめる（無いと途中で PAD ごと止まり、原因が分かりにくい）。",
              ind + "# 1 行目（列名）を文字で読み、「,列名,」を消して変わらなければ、その列は無い",
              ind + "SET MissCols TO " + robinStr(""),
-             ind + "IF RetryMode = False THEN",
+             ind + "IF Halt = False THEN",
              i2 + "File.ReadTextFromFile.ReadTextAsList File: DetailsFile " +
                "Encoding: File.TextFileEncoding.UTF8 Contents=> DetLines",
              i2 + "SET DetHead TO $" + Q + ",%DetLines[0]%," + Q];
@@ -1162,7 +1331,8 @@ function robinCheckColumns(cols, fromResult, ind) {
   });
   var why = fromResult
     ? "前のフローの結果（%DetailsFile%）に、使う列 %MissCols% がありません。" +
-      "別のフローを流して結果 CSV が上書きされていないか確かめ、前のフローから流し直してください"
+      "前のフローの「結果 CSV に引き継ぐ明細の列」に入っているか、別のフローを流して結果 CSV が" +
+      "上書きされていないかを確かめてください"
     : "明細（%DetailsFile%）に、使う列 %MissCols% がありません。列名を確かめてください";
   out.push(ind + "END",
            ind + "IF MissCols <> " + robinStr("") + " THEN",
@@ -1273,6 +1443,25 @@ function shareOf(batch) {
   return { folder: folder, shots: shots, downloads: downloads };
 }
 
+var SHARE_WHAT_SHOTS = "エビデンス";
+var SHARE_WHAT_DOWNLOADS = "ダウンロードしたファイル";
+
+// 変換したフローの、結果 CSV・共有フォルダの設定（flow_summary と同じ）
+function flowSummary(batch, fromResult) {
+  var rf = resultFiles(batch, fromResult);
+  var out = ["結果 CSV: " + rf.own + (fromResult ? "（明細は前のフローの結果 " + rf.src + "）" : "")];
+  var carry = carryCols(batch);
+  if (carry.length) { out.push("結果 CSV に引き継ぐ明細の列: " + carry.join(" / ")); }
+  var sh = shareOf(batch);
+  if (sh) {
+    var what = [].concat(sh.shots ? [SHARE_WHAT_SHOTS] : [], sh.downloads ? [SHARE_WHAT_DOWNLOADS] : []).join("・");
+    out.push("共有フォルダ: " + sh.folder + " に置く（" + what + "）");
+  } else {
+    out.push("共有フォルダ: 置かない");
+  }
+  return out;
+}
+
 function robinShareStart(ind) {
   var i2 = ind + "    ", i3 = ind + "        ";
   return [
@@ -1359,7 +1548,7 @@ function robinShareCopy(files, ind) {
              ind + "END"]);
 }
 
-function robinDownload(cands, name, indent, stepNo, cols, timeout, saveLink, check, share) {
+function robinDownload(cands, name, indent, stepNo, cols, timeout, saveLink, check, share, ev) {
   timeout = timeout || 60;
   var L = [];
   var A = function (s) { L.push(s); };
@@ -1414,7 +1603,11 @@ function robinDownload(cands, name, indent, stepNo, cols, timeout, saveLink, che
   A(indent + "            SET RowError TO " + robinStr(
     "ステップ" + stepNo + "（ダウンロード）で、落ちてきたファイル（%DlFile.Name%）の名前を" +
     "%DlName% に変えられませんでした。同じ名前のファイルを開いていないか確かめてください"));
-  if (check || share) { A(indent + "        ELSE"); }
+  if (check || share || ev) { A(indent + "        ELSE"); }
+  if (ev) {
+    A(indent + "            # エビデンスの列に入れる場所（画面を撮らないフロー）");
+    A(indent + "            SET EvPath TO DlRenamed[0].FullName");
+  }
   if (check) { L = L.concat(robinCheckFile(check, indent + "            ", stepNo)); }
   if (share) {
     // 確かめで外れた（_NG を付けた）ファイルは共有フォルダに置かない
@@ -1915,7 +2108,8 @@ var BATCH_OPTION_KEYS = ["idCol", "browser", "shotName", "detailsName", "downloa
                          "winW", "winH",
                          "detailsFromResult", "stepWait", "preferClickable",
                          "blurAfterFill", "waitIdle", "shotFromKeys", "autoColumns", "resultXlsx",
-                         "shareFolder", "shareShots", "shareDownloads"];
+                         "shareFolder", "shareShots", "shareDownloads",
+                         "resultName", "sourceResult", "carryCols"];
 
 // バッチ定義から設定を読む。無ければ空。
 function batchOptions(batch) {
@@ -2275,7 +2469,7 @@ function buildBatch(steps, assigns, title, options) {
 function lintRobin(lines) {
   var knownEnums = {
     "Display.Icon": ["None", "Information", "Warning", "Question"],
-    "Display.Buttons": ["OK", "OKCancel"],
+    "Display.Buttons": ["OK", "OKCancel", "YesNoCancel"],
     "Display.DefaultButton": ["Button1", "Button2"],
     "Web.Method": ["Get", "Post", "Delete"],
     "File.IfFileExists": ["Append", "Overwrite"],
@@ -2629,11 +2823,26 @@ function parseRobin(text) {
     opts.shareDownloads = lines.some(function (l) { return startsWith(l, "File.Copy Files: DlRenamed Destination: ShareDir"); });
   }
   var df = robinUnstr(get("DetailsFile"));
-  if (df.slice(-"\\pad_result.csv".length) === "\\pad_result.csv") { opts.detailsFromResult = true; }
+  // 前のフローの結果を明細にする（以前の Robin は pad_result.csv を読むことで見分ける）
+  var fromRes = lines.indexOf("SET FromResult TO True") >= 0 ||
+                df.slice(-"\\pad_result.csv".length) === "\\pad_result.csv";
+  if (fromRes) {
+    opts.detailsFromResult = true;
+    if (startsWith(df, "%BaseDir%\\")) {
+      var srn = csvName(df.slice("%BaseDir%\\".length));
+      if (srn && srn !== RESULT_DEFAULT) { opts.sourceResult = srn; }
+    }
+  }
   else if (startsWith(df, "%BaseDir%\\") && baseRel(df.slice("%BaseDir%\\".length))) {
     // BaseDir の下の明細は名前だけを残す（バッチ定義に PC のパスを入れない）
     opts.detailsName = baseRel(df.slice("%BaseDir%\\".length));
   }
+  var rfv = robinUnstr(get("ResultFile"));
+  if (startsWith(rfv, "%BaseDir%\\")) {
+    var rn = csvName(rfv.slice("%BaseDir%\\".length));
+    if (rn && rn !== (fromRes ? RESULT_DEFAULT_2 : RESULT_DEFAULT)) { opts.resultName = rn; }
+  }
+  if (get("CarryCols")) { opts.carryCols = robinUnstr(get("CarryCols")); }
   var bd = robinUnstr(get("BaseDir")).replace(/[\\]+$/, "");
   var dd = robinUnstr(get("DlDir")).replace(/[\\]+$/, "");
   if (bd && dd.toLowerCase().indexOf((bd + "\\").toLowerCase()) === 0) {
@@ -3551,6 +3760,24 @@ function buildRobin(batch, opt) {
   var teardown = batch.teardown || [];
 
   [setup, loopSteps, recover, teardown].forEach(function (sec) { prescanCols(sec, cols); });
+  // ID 列と業務キーは、操作で使う列で決める（下で足す列は業務キーにしない）
+  var keyCols = cols.slice();
+  var keyHead = keyCols.length > 1 ? keyCols[1] : "業務キー";
+  // 結果 CSV の名前（このフロー・前のフロー）と、結果 CSV に引き継ぐ明細の列
+  var rf = resultFiles(batch, !!opt.detailsFromResult);
+  var carry = carryCols(batch);
+  // エビデンス名・共有フォルダの {{列名}} と引き継ぐ列も、始める前の点検に入れる
+  var markRe = new RegExp("\\{\\{(?!SECRET:)(" + WORD + "+)\\}\\}", "gu");
+  var marks = [], mm;
+  while ((mm = markRe.exec(String(shotName))) !== null) { marks.push(mm[1]); }
+  if (share) {
+    markRe.lastIndex = 0;
+    while ((mm = markRe.exec(String(share.folder))) !== null) { marks.push(mm[1]); }
+  }
+  marks.concat(carry).forEach(function (c) { if (cols.indexOf(c) < 0) { cols.push(c); } });
+  // ダウンロードだけで画面を撮らないフローは、エビデンスの列に落ちてきたファイルの場所を入れる
+  var dlOnly = loopSteps.some(function (st) { return st.type === "download"; }) &&
+               !loopSteps.some(function (st) { return st.type === "screenshot"; });
 
   var startUrl = "";
   for (var si = 0; si < setup.length; si++) {
@@ -3563,7 +3790,7 @@ function buildRobin(batch, opt) {
   A("# 【メモ欄】自動で分かる範囲を初期値として入れてある。適宜書き換えて使う。");
   var mtitle = safeComment(String(batch.title === undefined ? "" : batch.title).trim(), cols);
   var mloop = loopSteps.filter(function (s) { return s.type !== "comment"; }).length;
-  var mkeys = cols.length > 1 ? cols.slice(1).join(" ／ ") : "なし";
+  var mkeys = keyCols.length > 1 ? keyCols.slice(1).join(" ／ ") : "なし";
   A("# タイトル: " + mtitle);
   A("# 処理内容：明細 1 件につき " + mloop + " 操作を繰り返す" +
     "（ID列: " + idCol + " ／ 業務キー: " + mkeys + "）");
@@ -3580,8 +3807,13 @@ function buildRobin(batch, opt) {
   // 明細が Excel なら「明細」シートを読み、最後に見る用の xlsx を作る（前の結果を読むときは CSV）
   var xlsx = detailsIsXlsx(detailsPath) && !opt.detailsFromResult;
   var capHead = caps.map(function (c) { return "," + c; }).join("");
-  var capBlank = new Array(caps.length + 1).join(",");
-  var capVals = caps.map(function (c, i) { return ",%Cap" + (i + 1) + "%"; }).join("");
+  // 結果 CSV に引き継ぐ明細の列は、いちばん右に足す（すでにある列名と同じものは足さない）
+  var fixedCols = [idCol, keyHead, "結果", "理由", "エビデンス", "実行日時"].concat(caps);
+  carry = carry.filter(function (c) { return fixedCols.indexOf(c) < 0; });
+  var carryHead = carry.map(function (c) { return "," + c; }).join("");
+  var carryVals = carry.map(function (c) { return ',"' + toRobinVar("{{" + c + "}}", cols) + '"'; }).join("");
+  var capBlank = new Array(caps.length + 1).join(",") + carryVals;
+  var capVals = caps.map(function (c, i) { return ",%Cap" + (i + 1) + "%"; }).join("") + carryVals;
   // 成功の行の理由。共有フォルダに置けなかったときだけ、そのことが入る
   var okReason = share ? '"%ShareWarn%"' : "";
   A("#           明細CSV: " + mcsv);
@@ -3669,7 +3901,7 @@ function buildRobin(batch, opt) {
   A("# False にしてもログ（pad_progress.log）には必ず 1 行残る。");
   A("# False でも、バージョンが合わないときと、取得・起動に失敗したときは必ず出る");
   A("SET ShowDriverInfo TO " + (showDriverInfo ? "True" : "False"));
-  A("# 失敗分だけを再実行するとき True（読み込み元と出力先が自動で切り替わる）");
+  A("# 失敗・未実行の件だけを流し直すか。流し始めに、前回の結果を見てダイアログで聞く");
   A("SET RetryMode TO False");
   A("");
   // ファイル名はブラウザーで決まる。置き場所（フォルダ）は両方で共通。
@@ -3684,29 +3916,27 @@ function buildRobin(batch, opt) {
   A("SET DriverUrl TO $'''http://127.0.0.1:9515'''");
   if (opt.detailsFromResult) {
     A("# --- 明細の読み込み元 ---");
-    A("# **前のバッチ（登録側）の結果 CSV を明細として読む。**");
+    A("# **前のフロー（登録側）の結果 CSV を明細として読む。**");
     A("# 登録側が記録した番号（要求 ID など）を、そのまま使うため。");
-    A("#   前のバッチ  pad_result.csv       … 要求 ID などの列つき");
-    A("#   このバッチ  pad_result_2.csv     … こちらの結果はここへ");
+    A("#   前のフローの結果  " + rf.src + "  … 要求 ID などの列つき");
+    A("#   このフローの結果  " + rf.own + "  … こちらの結果はここへ");
     A("# 同じファイルを読みながら書くと壊れるので、出力先を分けてある。");
-    A("SET DetailsFile TO $'''%BaseDir%\\\\pad_result.csv'''");
-    A("SET ResultFile TO $'''%BaseDir%\\\\pad_result_2.csv'''");
+    A("SET FromResult TO True");
+    A("SET DetailsFile TO " + robinStr("%BaseDir%\\" + rf.src));
   } else {
     A("SET DetailsFile TO " + robinUnderBase(detailsPath, outDir));
-    A("SET ResultFile TO $'''%BaseDir%\\\\pad_result.csv'''");
   }
-  // 再実行の切り替えは、普段の読み込み元・出力先を決めたあとに置く（前だと上書きされる）
+  A("# このフローの結果 CSV。フローごとに名前を分けると、別のフローを流しても上書きされない");
+  A("SET ResultFile TO " + robinStr("%BaseDir%\\" + rf.own));
   if (xlsx) {
     A("# 明細は Excel。「明細」シートの 1 行目を列名として読む");
     A("SET DetailsXlsx TO True");
   }
-  var resBase = opt.detailsFromResult ? "pad_result_2" : "pad_result";
-  A("# 失敗分の再実行では、この結果 CSV を明細として読み直す（出力先は別名）");
-  A("IF RetryMode THEN");
-  A("    SET DetailsFile TO $'''%BaseDir%\\\\" + resBase + ".csv'''");
-  A("    SET ResultFile TO $'''%BaseDir%\\\\" + resBase + "_retry.csv'''");
-  if (xlsx) { A("    SET DetailsXlsx TO False"); }
-  A("END");
+  if (carry.length) {
+    A("# 結果 CSV のいちばん右に引き継ぐ明細の列（次のフローが結果 CSV を明細にするとき使う）。");
+    A("# ここは記録用。変えるときは変換器の「結果 CSV に引き継ぐ明細の列」で変換し直す");
+    A("SET CarryCols TO " + robinStr(carry.join(",")));
+  }
   A("SET LogFile TO $'''%BaseDir%\\\\pad_progress.log'''");
   A("# ブラウザーのウィンドウサイズ。**エビデンスに写る範囲はここで決まる。**");
   A("# 複数の PC に配布する場合は、一番小さい画面に収まる値にそろえること。");
@@ -3796,6 +4026,8 @@ function buildRobin(batch, opt) {
     L = L.concat(robinShareStart(""));
     A("");
   }
+  L = L.concat(robinRetryAsk(idCol, caps, rf.own));
+  A("");
   emitProxyAuto(A);
   A("# ドライバーをどう用意したか。ログとダイアログに出す。");
   A("SET DriverSrc TO " + robinStr("固定パス（AutoDriver=False のためブラウザー更新時は手動で入れ替え）"));
@@ -4230,7 +4462,7 @@ function buildRobin(batch, opt) {
   A("");
 
   // ---- 明細読み込み ----
-  var keyRef = cols.length > 1 ? "Col2" : "$''''''";
+  var keyRef = keyCols.length > 1 ? "Col2" : "$''''''";
   A("# ダウンロードの受け取り先。すでにあってもエラーにはならない。");
   var dlCut = dl.dir.lastIndexOf(String.fromCharCode(92));
   A("Folder.Create FolderPath: " + robinStr(dl.dir.slice(0, dlCut)) +
@@ -4258,10 +4490,9 @@ function buildRobin(batch, opt) {
   }
   A("    # 結果 CSV は、そのまま明細として読み直せる列構成にする。");
   A("    # ID だけでなく業務キーも入れないと、再実行で対象を特定できない。");
-  var keyHead = cols.length > 1 ? cols[1] : "業務キー";
   // 画面から読み取った値も列にする。次のバッチの明細としてそのまま渡せる。
   A("    File.WriteText File: ResultFile TextToWrite: $'''" + idCol + "," + keyHead +
-    ",結果,理由,エビデンス,実行日時" + capHead +
+    ",結果,理由,エビデンス,実行日時" + capHead + carryHead +
     "''' AppendNewLine: True IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8");
   A("    SET OkCount TO 0");
   A("    SET NgCount TO 0");
@@ -4281,47 +4512,29 @@ function buildRobin(batch, opt) {
   A(inner + "SET RowError TO $''''''");
   caps.forEach(function (c, i) { A(inner + "SET Cap" + (i + 1) + " TO $''''''"); });
   A("");
-  A(inner + "# 再実行モードでは「失敗」行だけを対象にする");
-  A(inner + "IF RetryMode THEN");
-  A(inner + "    # 対象は「失敗」と「未実行」。未実行は件数上限で打ち切った行で、");
-  A(inner + "    # これを外すと上限を刻んで回したとき続きが流せない。");
-  A(inner + "    SET DoRow TO False");
-  A(inner + "    IF Row['結果'] = " + robinStr("失敗") + " THEN");
-  A(inner + "        SET DoRow TO True");
-  A(inner + "    END");
-  A(inner + "    IF Row['結果'] = " + robinStr("未実行") + " THEN");
-  A(inner + "        SET DoRow TO True");
-  A(inner + "    END");
-  A(inner + "    IF DoRow = False THEN");
-  A(inner + "        NEXT LOOP");
-  A(inner + "    END");
-  A(inner + "END");
+  L = L.concat(robinRetryKeep(idCol, caps, carryVals, inner));
   A("");
   // 結果 CSV を明細にする場合も skip 列が無い。判定ごと出さない。
   // 「列が見つかりません」で止まり、原因が分かりにくいため。
   if (opt.detailsFromResult) {
     A(inner + "# 明細が結果 CSV なので skip 列は無い。代わりに、前のフローで「成功」していない行は飛ばす。");
     A(inner + "# 前のフローでスキップ・失敗した行は、そこで取るはずだった値（要求ID など）が空のため。");
-    A(inner + "# 空のまま進めると、関係ない行のリンクを拾っていた（実機の検収状況）。再実行のときは見ない");
-    A(inner + "IF RetryMode = False THEN");
-    A(inner + "    IF Row['結果'] <> $'''成功''' THEN");
-    A(inner + "        SET SkipCount TO SkipCount + 1");
-    A(inner + "        File.WriteText File: ResultFile " +
+    A(inner + "# 空のまま進めると、関係ない行のリンクを拾っていた（実機の検収状況）");
+    A(inner + "IF Row['結果'] <> $'''成功''' THEN");
+    A(inner + "    SET SkipCount TO SkipCount + 1");
+    A(inner + "    File.WriteText File: ResultFile " +
       "TextToWrite: $'''%RowId%,%RowKey%,スキップ,\"前のフローで成功していない\",," + capBlank + "''' " +
       "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8");
-    A(inner + "        NEXT LOOP");
-    A(inner + "    END");
+    A(inner + "    NEXT LOOP");
     A(inner + "END");
   } else {
-    A(inner + "# skip 列に値がある行は飛ばす（再実行 CSV には skip 列が無いので除外）");
-    A(inner + "IF RetryMode = False THEN");
-    A(inner + "    IF Row['skip'] <> $'''''' THEN");
-    A(inner + "        SET SkipCount TO SkipCount + 1");
-    A(inner + "        File.WriteText File: ResultFile " +
+    A(inner + "# skip 列に値がある行は飛ばす");
+    A(inner + "IF Row['skip'] <> $'''''' THEN");
+    A(inner + "    SET SkipCount TO SkipCount + 1");
+    A(inner + "    File.WriteText File: ResultFile " +
       "TextToWrite: $'''%RowId%,%RowKey%,スキップ,,," + capBlank + "''' AppendNewLine: True " +
       "IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8");
-    A(inner + "        NEXT LOOP");
-    A(inner + "    END");
+    A(inner + "    NEXT LOOP");
     A(inner + "END");
   }
   A("");
@@ -4387,6 +4600,10 @@ function buildRobin(batch, opt) {
   shotColsExpand(shotName, "ShotName", inner, cols).forEach(function (ln) { A(ln); });
   A(inner + "SET ShotPath TO $'''%ShotDir%\\\\%ShotName%.png'''");
   A(inner + "SET FailShot TO $'''%ShotDir%\\\\fail_%ShotName%.png'''");
+  if (dlOnly) {
+    A(inner + "# 画面を撮らないフローなので、エビデンスの列には落ちてきたファイルの場所を入れる");
+    A(inner + "SET EvPath TO " + robinStr(""));
+  }
   if (share) { L = L.concat(robinShareDir(share.folder, cols, inner)); }
   A(inner + "File.WriteText File: LogFile " +
     "TextToWrite: $'''[%RecStamp%] %RowId% / %RowKey% 開始''' AppendNewLine: True " +
@@ -4437,7 +4654,7 @@ function buildRobin(batch, opt) {
       A(inner + "# ダウンロードしたファイルをエビデンスにする。");
       A(inner + "# 画面に内容が出ず、Excel や PDF を受け取って初めて分かる業務向け。");
       L = L.concat(robinDownload(dc, lst.name || shotName, inner, m, cols, undefined, !!lst.saveLink,
-                                     checkOf(lst), !!(share && share.downloads)));
+                                     checkOf(lst), !!(share && share.downloads), dlOnly));
       L = L.concat(robinFail(inner, capVals));
       A("");
       continue;
@@ -4475,7 +4692,7 @@ function buildRobin(batch, opt) {
   A(inner + "SET PrevFailed TO False");
   A(inner + "SET OkCount TO OkCount + 1");
   A(inner + "File.WriteText File: ResultFile " +
-    "TextToWrite: $'''%RowId%,%RowKey%,成功," + okReason + ",\"%ShotPath%\",%RecStamp%" + capVals + "''' " +
+    "TextToWrite: $'''%RowId%,%RowKey%,成功," + okReason + ",\"" + (dlOnly ? "%EvPath%" : "%ShotPath%") + "\",%RecStamp%" + capVals + "''' " +
     "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8");
   A(inner + "File.WriteText File: LogFile " +
     "TextToWrite: $'''[%RecStamp%] %RowId% / %RowKey% 成功''' AppendNewLine: True " +
@@ -4505,16 +4722,21 @@ function buildRobin(batch, opt) {
   // 結果を見る用の Excel は、明細が Excel で、フローの設定で選んだときだけ作る（既定は作らない）
   var resultXlsx = opt.resultXlsx === undefined ? !!(batch.options && batch.options.resultXlsx) : !!opt.resultXlsx;
   var makeXls = !!(xlsx && resultXlsx);
-  if (makeXls) { L = L.concat(robinResultXlsx(6 + caps.length)); }
+  if (makeXls) { L = L.concat(robinResultXlsx(6 + caps.length + carry.length)); }
   A("# ================= 後片付け =================");
   A("# セッションを張れなかったときは QuitUrl が無いので投げない。");
   A("IF SessionOk THEN");
   A(web("QuitUrl", "Delete", null, "QuitResp", "QuitStatus"));
   A("END");
   A("System.TerminateProcess.TerminateProcessByName ProcessName: DriverProc");
+  A("# 件数。再実行のときは、前回の成功のまま残した件数も出す");
+  A("SET DoneMsg TO " + robinStr("成功 %OkCount% / 失敗 %NgCount% / スキップ %SkipCount%"));
+  A("IF RetryMode THEN");
+  A("    SET DoneMsg TO " + robinStr("%DoneMsg% / 前回の成功のまま %KeptCount%"));
+  A("END");
   A("IF Halt = False THEN");
   A("    Display.ShowMessageDialog.ShowMessage Title: $'''完了''' " +
-    "Message: $'''成功 %OkCount% / 失敗 %NgCount% / スキップ %SkipCount%（上限 %MaxItems% 件）  結果CSV: %ResultFile%" +
+    "Message: $'''%DoneMsg%（上限 %MaxItems% 件）  結果CSV: %ResultFile%" +
     (makeXls ? "%XlsNote%" : "") + "''' " +
     "Icon: Display.Icon.Information Buttons: Display.Buttons.OK " +
     "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> Btn");
@@ -4608,6 +4830,10 @@ root.PadConvert = {
   buildBatchOptions: buildBatchOptions,
   baseRel: baseRel,
   flowFiles: flowFiles,
+  resultFiles: resultFiles,
+  carryCols: carryCols,
+  flowSummary: flowSummary,
+  shotFmt: shotFmt,
   checkOf: checkOf,
   batchToSteps: batchToSteps,
   hasCredentials: hasCredentials,
@@ -4737,8 +4963,22 @@ root.PadConvert = {
   $("downloadFolder").addEventListener("change", function () {
     checkBaseName("downloadFolder", "downloadFolderWarn", "ダウンロードのフォルダ名");
   });
+  // エビデンス名・共有フォルダの {{列名}} と、引き継ぐ列（重なりは 1 つに）
+  function markedCols(shot, share, carry) {
+    var out = [];
+    [shot, share].forEach(function (t) {
+      String(t || "").replace(/\{\{(?!SECRET:)([^{}]+)\}\}/g, function (_m, c) {
+        if (out.indexOf(c) < 0) { out.push(c); }
+        return _m;
+      });
+    });
+    (carry || []).forEach(function (c) { if (out.indexOf(c) < 0) { out.push(c); } });
+    return out;
+  }
+
   function syncFromResult() {
     $("detailsName").disabled = $("detailsFromResult").checked;
+    $("sourceResult").disabled = !$("detailsFromResult").checked;
   }
   $("detailsFromResult").addEventListener("change", syncFromResult);
 
@@ -4843,6 +5083,11 @@ root.PadConvert = {
     $("shareShots").checked = o.shareShots === undefined ? true : !!o.shareShots;
     $("shareDownloads").checked = !!o.shareDownloads;
     $("shareFolderWarn").hidden = true;
+    // 結果 CSV の名前・読む結果・引き継ぐ列も読み込んだフローのもの（入っていなければ既定）
+    $("resultName").value = o.resultName || "";
+    $("sourceResult").value = o.sourceResult || "";
+    $("carryCols").value = o.carryCols || "";
+    $("resultNameWarn").hidden = true; $("sourceResultWarn").hidden = true;
     if (o.stepWait !== undefined && $("stepWait")) { $("stepWait").value = o.stepWait; }
     SITE_CHECKS.forEach(function (k) {
       if (o[k] !== undefined && $(k)) { $(k).checked = !!o[k]; }
@@ -4884,7 +5129,10 @@ root.PadConvert = {
       resultXlsx: $("resultXlsx") ? $("resultXlsx").checked : false,
       shareFolder: PadConvert.baseRel($("shareFolder").value),
       shareShots: $("shareShots").checked,
-      shareDownloads: $("shareDownloads").checked
+      shareDownloads: $("shareDownloads").checked,
+      resultName: PadConvert.baseRel($("resultName").value),
+      sourceResult: PadConvert.baseRel($("sourceResult").value),
+      carryCols: $("carryCols").value.trim()
     };
   }
 
@@ -5444,7 +5692,9 @@ root.PadConvert = {
     }
     var dName = checkBaseName("detailsName", "detailsNameWarn", "明細ファイル名");
     var dlFolder = checkBaseName("downloadFolder", "downloadFolderWarn", "ダウンロードのフォルダ名");
-    if (dName === null || dlFolder === null) {
+    var rName = checkBaseName("resultName", "resultNameWarn", "このフローの結果ファイル名");
+    var sName = checkBaseName("sourceResult", "sourceResultWarn", "読む結果ファイル名");
+    if (dName === null || dlFolder === null || rName === null || sName === null) {
       show("err", "フローの設定のファイル名・フォルダ名を直してください（赤い注意を見てください）。");
       return;
     }
@@ -5504,6 +5754,26 @@ root.PadConvert = {
     var lines = result.robin.split("\n").length;
     var html = "変換しました（" + lines + " 行）。「Robin をコピー」を押して、PAD の" +
                "<strong>空の新規フロー</strong>に貼り付けてください。";
+    // 結果 CSV・共有フォルダの設定を出す（共有フォルダの入れ忘れに、その場で気づけるように）
+    var fromRes = $("detailsFromResult").checked;
+    var summary = PadConvert.flowSummary(batch, fromRes);
+    html += "<br>" + summary.map(esc).join("<br>");
+    // 明細を選んであれば、エビデンス名・共有フォルダ・引き継ぐ列の {{列名}} が明細にあるか確かめる
+    var colNote = "";
+    var usedCols = markedCols($("shotName").value, $("shareFolder").value, PadConvert.carryCols(batch));
+    if (detailHeaders && !fromRes) {
+      var missing = usedCols.filter(function (c) { return detailHeaders.indexOf(c) < 0; });
+      if (missing.length) {
+        colNote = "明細に無い列があります：" + missing.map(function (c) { return "「" + c + "」"; }).join("") +
+                  "。このまま流すと、PAD で始める前に止まります（エビデンスのファイル名・共有フォルダに置くフォルダ・" +
+                  "結果 CSV に引き継ぐ明細の列を確かめてください）。";
+      }
+    } else if (fromRes && usedCols.length) {
+      colNote = "前のフローの結果 CSV に" + usedCols.map(function (c) { return "「" + c + "」"; }).join("") +
+                "の列があるか確かめてください（無ければ PAD で始める前に止まります）。明細の列なら、" +
+                "前のフローの「結果 CSV に引き継ぐ明細の列」に入れておくと結果 CSV に残ります。";
+    }
+    if (colNote) { html += "<br><strong>" + esc(colNote) + "</strong>"; }
     // 共有フォルダに置く設定なのに、この PC の置き場所が空なら知らせる（PAD では最初に止まる）
     var shareNote = "";
     if (PadConvert.baseRel($("shareFolder").value) && !$("shareRoot").value.trim()) {
@@ -5513,7 +5783,8 @@ root.PadConvert = {
     }
     if (result.warns.length) {
       show("warn", "⚠ " + result.warns.length + " 件の警告があります。貼り付けが無視される可能性があります。\n" +
-                   result.warns.join("\n") + (shareNote ? "\n" + shareNote : ""));
+                   result.warns.join("\n") + "\n" + summary.join("\n") +
+                   (shareNote ? "\n" + shareNote : "") + (colNote ? "\n" + colNote : ""));
     } else {
       show("ok", html);
     }
@@ -5559,6 +5830,8 @@ root.PadConvert = {
     $("resultXlsx").checked = false;
     $("shareFolder").value = ""; $("shareShots").checked = true; $("shareDownloads").checked = false;
     $("shareFolderWarn").hidden = true;
+    $("resultName").value = ""; $("sourceResult").value = ""; $("carryCols").value = "";
+    $("resultNameWarn").hidden = true; $("sourceResultWarn").hidden = true;
     show("ok", "最初からやり直せます。PAD 実行 PC の設定はそのまま残してあります。");
   });
   $("save").addEventListener("click", function () { saveText(result.robin, "pad_flow.robin.txt"); });

@@ -461,7 +461,7 @@ def test_robin_checks_start_screen_before_loop(tmp_path):
     lines = txt.splitlines()
     check = next(i for i, ln in enumerate(lines) if "起点画面かどうかを確認する" in ln)
     loop_at = next(i for i, ln in enumerate(lines)
-                   if ln.strip().startswith("LOOP FOREACH"))
+                   if ln.strip().startswith("LOOP FOREACH Row IN Rows"))
     assert check < loop_at
     assert "起点画面ではありません" in txt
 
@@ -1253,18 +1253,103 @@ def test_cli_from_robin_parses_old_robin(tmp_path):
 
 
 # ---------------------------------------------------------------- 失敗分の再実行
-def test_retry_mode_switch_comes_after_details(tmp_path):
-    """再実行の切り替えは、普段の明細を決めたあとに置く（前にあると上書きされて効かない）。"""
-    for dfr, src in ((False, "pad_result.csv"), (True, "pad_result_2.csv")):
+def test_retry_dialog_asks_and_keeps_previous_success(tmp_path):
+    """流し始めに前回の結果 CSV を見て、失敗・未実行があれば［はい・いいえ・キャンセル］で聞く。
+    ボタンの値（Yes / No / Cancel）と複数行のメッセージは実機で確かめた。
+    再実行でも明細は普段のもの（結果 CSV には明細の列が無く、2 件目以降の列が読めない）。
+    前回「成功」した件は流さずに、前回の記録（取った値も）を結果 CSV にそのまま書く。"""
+    for dfr, own in ((False, "pad_result.csv"), (True, "pad_result_2.csv")):
         out = pad.write_robin(load_recording(_RICH), r"C:\temp\d.csv", "番号",
                               str(tmp_path / "r.robin.txt"), details_from_result=dfr)
-        lines = [ln.strip() for ln in open(out, encoding="utf-8").read().split("\n")]
-        main = max(i for i, ln in enumerate(lines) if ln.startswith("SET DetailsFile TO")
-                   and "IF RetryMode THEN" not in lines[i - 1])
-        retry = lines.index("IF RetryMode THEN")
-        assert retry > main, dfr
-        assert lines[retry + 1] == f"SET DetailsFile TO $'''%BaseDir%\\\\{src}'''"
-        assert lines[retry + 2].endswith("_retry.csv'''")
+        txt = open(out, encoding="utf-8").read()
+        lines = [ln.strip() for ln in txt.split("\n")]
+        # 読み込み元・出力先は 1 つずつ（再実行で切り替えない）
+        assert sum(ln.startswith("SET DetailsFile TO") for ln in lines) == 1, dfr
+        assert lines.count(f"SET ResultFile TO $'''%BaseDir%\\\\{own}'''") == 1, dfr
+        assert "_retry.csv" not in txt
+        # 聞くのはドライバーを用意する前（ブラウザーが開く前に答えられる）
+        ask = lines.index("IF (File.IfFile.Exists File: ResultFile) THEN")
+        assert ask < lines.index("IF ProxyAuto THEN")
+        dlg = next(i for i, ln in enumerate(lines) if "Buttons: Display.Buttons.YesNoCancel" in ln)
+        assert ask < dlg and "ButtonPressed=> RetryAns" in lines[dlg]
+        assert "IF RetryAns = $'''Yes''' THEN" in lines and "IF RetryAns = $'''Cancel''' THEN" in lines
+        k = lines.index("IF RetryAns = $'''Yes''' THEN")
+        assert lines[k + 1] == "SET RetryMode TO True"
+        # 前回の結果の列がそろっていないときは聞かない（1 行目を文字で見る）
+        assert "SET PrevHead TO $''',%PrevLines[0]%,'''" in lines
+        assert "SET PrevOkIds TO $'''%PrevOkIds%%PrevId%,'''" in lines
+        # ループでは、前回成功した件は前回の記録を書いて次へ
+        loop = lines.index("LOOP FOREACH Row IN Rows")
+        keep = next(i for i in range(loop, len(lines)) if lines[i] == "IF RetryMode THEN")
+        assert "TextToFind: $''',%RowId%,'''" in lines[keep + 1]
+        rec = next(i for i in range(keep, len(lines)) if lines[i].startswith("File.WriteText File: ResultFile"))
+        assert ',成功,"%PrevV1%","%PrevV2%",%PrevV3%' in lines[rec]
+        assert lines[rec + 1] == "NEXT LOOP"
+        assert "SET PrevV4 TO PrevRow['日付']" in lines     # 画面から取った値も前回のまま
+        # skip・前のフローの成功の判定は、再実行でも同じにする
+        assert "IF RetryMode = False THEN" not in lines
+        assert lines.index("SET DoneMsg TO $'''%DoneMsg% / 前回の成功のまま %KeptCount%'''") > loop
+
+
+def test_result_names_and_carry_columns(tmp_path):
+    """結果 CSV の名前はフローごとに付けられる。前のフローの結果を読むときは、読むファイルも選べる。
+    明細の列（商談名など）を結果 CSV に引き継ぎ、次のフローで {{商談名}} として使える。"""
+    b = load_recording(_RICH)
+    b["options"].update({"resultName": "pad_result_4_検収状況", "sourceResult": "pad_result_3.csv",
+                         "carryCols": "商談名、件名, 発注,bad-name"})
+    out = pad.write_robin(b, r"C:\temp\d.csv", "番号", str(tmp_path / "r.robin.txt"),
+                          details_from_result=True)
+    lines = [ln.strip() for ln in open(out, encoding="utf-8").read().split("\n")]
+    assert "SET DetailsFile TO $'''%BaseDir%\\\\pad_result_3.csv'''" in lines
+    assert "SET ResultFile TO $'''%BaseDir%\\\\pad_result_4_検収状況.csv'''" in lines
+    assert "SET FromResult TO True" in lines
+    # 発注は業務キーの列なので足さない。記号を含む名前は使わない
+    assert "SET CarryCols TO $'''商談名,件名'''" in lines
+    head = next(ln for ln in lines if "結果,理由,エビデンス,実行日時" in ln)
+    assert head.endswith(",日付,要求,番号2,商談名,件名''' AppendNewLine: True IfFileExists: "
+                         "File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8")
+    cols = {ln.split(" TO ")[1]: ln.split(" ")[1] for ln in lines if ln.startswith("SET Col")}
+    c1, c2 = cols["Row['商談名']"], cols["Row['件名']"]
+    ok = next(ln for ln in lines if ",成功," in ln and "%RecStamp%" in ln)
+    assert ok.endswith(f',"%{c1}%","%{c2}%"\'\'\' AppendNewLine: True IfFileExists: '
+                       "File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
+    # 引き継ぐ列も、始める前の点検に入る
+    assert any("TextToFind: $''',商談名,'''" in ln and "HeadRep" in ln for ln in lines)
+    # 読み直すと設定が戻る（埋め込みを使わずに読んでも）
+    got, _ = pad.parse_robin(open(out, encoding="utf-8").read())
+    o = got["options"]
+    assert (o["resultName"], o["sourceResult"], o["carryCols"]) == (
+        "pad_result_4_検収状況.csv", "pad_result_3.csv", "商談名,件名")
+    # 読むファイルと書くファイルが同じなら、書く方に _2 を付ける
+    assert pad.result_files({"options": {"resultName": "a.csv", "sourceResult": "a"}}, True) == ("a_2.csv", "a.csv")
+    assert pad.result_files({}, False) == ("pad_result.csv", "pad_result.csv")
+
+
+def test_download_only_flow_puts_file_in_evidence(tmp_path):
+    """画面を撮らずにダウンロードだけするフローは、エビデンスの列に落ちてきたファイルの場所を入れる
+    （撮っていない png の場所が入っていた）。"""
+    b = load_recording(_RICH)
+    b["loop"] = [st for st in b["loop"] if st["type"] != "screenshot"]
+    out = pad.write_robin(b, r"C:\temp\d.csv", "番号", str(tmp_path / "r.robin.txt"))
+    lines = [ln.strip() for ln in open(out, encoding="utf-8").read().split("\n")]
+    assert "SET EvPath TO DlRenamed[0].FullName" in lines
+    ok = next(ln for ln in lines if ",成功," in ln and "%RecStamp%" in ln)
+    assert '"%EvPath%",%RecStamp%' in ok
+    # 撮るフローは今までどおり
+    out = pad.write_robin(load_recording(_RICH), r"C:\temp\d.csv", "番号", str(tmp_path / "s.robin.txt"))
+    txt = open(out, encoding="utf-8").read()
+    assert "EvPath" not in txt and '"%ShotPath%",%RecStamp%' in txt
+
+
+def test_flow_summary_lists_result_and_share():
+    """変換したとき、結果 CSV と共有フォルダの設定を出す（共有フォルダの入れ忘れに気づけるように）。"""
+    b = {"options": {"shareFolder": "{{商談名}}\\30.検収情報", "shareShots": False, "shareDownloads": True,
+                     "carryCols": "商談名"}}
+    assert pad.flow_summary(b, True) == [
+        "結果 CSV: pad_result_2.csv（明細は前のフローの結果 pad_result.csv）",
+        "結果 CSV に引き継ぐ明細の列: 商談名",
+        "共有フォルダ: {{商談名}}\\30.検収情報 に置く（ダウンロードしたファイル）"]
+    assert pad.flow_summary({}, False) == ["結果 CSV: pad_result.csv", "共有フォルダ: 置かない"]
 
 
 # ---------------------------------------------------------------- 明細を Excel で受け取る
@@ -1279,7 +1364,7 @@ def test_xlsx_details_reads_sheet_and_makes_result_excel(tmp_path):
     txt = _xlsx_robin(tmp_path, result_xlsx=True)
     lines = [ln.strip() for ln in txt.split("\n")]
     assert "SET DetailsXlsx TO True" in lines
-    assert "SET DetailsXlsx TO False" in lines          # 再実行は結果 CSV を読む
+    assert "SET DetailsXlsx TO False" not in lines      # 再実行も同じ明細（Excel）を読む
     assert "Excel.SetActiveWorksheet.ActivateWorksheetByName Instance: DetailsExcel " \
            "Name: $'''明細'''" in lines
     assert any("GetCellContentsMode.TypedValues FirstLineIsHeader: True RangeValue=> Rows" in ln
@@ -1294,7 +1379,7 @@ def test_xlsx_details_reads_sheet_and_makes_result_excel(tmp_path):
     assert "%XlsNote%" in txt
     # 開けない・シートが無いときは止める。Excel を開いたままにしない
     assert (txt.count("ON ERROR") - txt.count("SET DlRnErr TO True")
-            - txt.count("SET ColMiss TO True")) == 3
+            - txt.count("SET ColMiss TO True") - txt.count("SET PrevErr TO True")) == 3
     assert "明細ファイルに「明細」シートがありません" in txt
     assert "明細を1件も処理せずに中止しました。理由：%HaltReason%。" in txt
     # 生成時の点検で警告が出ない（%''% は PAD の空の文字の式）
@@ -1652,7 +1737,7 @@ def test_result_csv_skips_unsuccessful_and_rename_retries(tmp_path):
                           out_dir=r"C:\temp", details_from_result=True)
     lines = [ln.strip() for ln in open(out, encoding="utf-8").read().split("\n")]
     k = lines.index("IF Row['結果'] <> $'''成功''' THEN")
-    assert lines[k - 1] == "IF RetryMode = False THEN"
+    assert lines[k - 1].startswith("# ")      # 再実行でも判定する（同じ明細を読むため）
     assert "スキップ,\"前のフローで成功していない\"" in lines[k + 2] and lines[k + 3] == "NEXT LOOP"
     # 普段の明細には入らない
     assert "IF Row['結果'] <> $'''成功''' THEN" not in _robin_no_embed(b, tmp_path)
@@ -1679,7 +1764,7 @@ def test_details_columns_checked_before_loop(tmp_path):
     assert "ColProbe" not in txt and "RowsCount" not in txt
     i = lines.index("File.ReadTextFromFile.ReadTextAsList File: DetailsFile "
                     "Encoding: File.TextFileEncoding.UTF8 Contents=> DetLines")
-    assert lines[i - 1] == "IF RetryMode = False THEN"
+    assert lines[i - 1] == "IF Halt = False THEN"
     assert lines[i + 1] == "SET DetHead TO $''',%DetLines[0]%,'''"
     finds = [ln for ln in lines if ln.startswith("Text.Replace.ReplaceText Text: DetHead TextToFind: ")]
     assert any("$''',結果,'''" in f for f in finds) and any("$''',番号,'''" in f for f in finds)
@@ -1778,7 +1863,7 @@ def test_share_folder_copy(tmp_path):
     # 結果 CSV のいちばん右に「共有フォルダ」の列。成功の行の理由には置けなかったことが入る
     head = next(ln for ln in lines if "結果,理由,エビデンス,実行日時" in ln)
     assert ",共有フォルダ'''" in head
-    ok = next(ln for ln in lines if ",成功," in ln and "TextToWrite" in ln)
+    ok = next(ln for ln in lines if ",成功," in ln and "%RecStamp%" in ln)
     assert ',成功,"%ShareWarn%","%ShotPath%"' in ok
     # コピーはエビデンスとダウンロード。確かめで外れた（_NG）ファイルは置かない
     assert sum(ln.startswith("File.Copy Files: ShotPath Destination: ShareDir") for ln in lines) >= 1

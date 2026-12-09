@@ -1112,6 +1112,49 @@ def flow_files(batch: dict, out_dir: str, details: str = "", download_dir: str =
     return details, download_dir, id_col
 
 
+RESULT_DEFAULT = "pad_result.csv"
+RESULT_DEFAULT_2 = "pad_result_2.csv"
+
+
+def _csv_name(v) -> str:
+    """BaseDir からの CSV の名前に整える（.csv が無ければ付ける。フルパスや .. は ""）。"""
+    t = base_rel(v)
+    if t and not t.lower().endswith(".csv"):
+        t += ".csv"
+    return t
+
+
+def result_files(batch: dict, details_from_result: bool) -> tuple:
+    """このフローの結果 CSV の名前と、前のフローの結果 CSV（明細にするとき読む）の名前。
+
+    フローごとに結果の名前を分けると、別のフローを流しても前の結果が上書きされない。
+    空なら今までどおり pad_result.csv（前の結果を読むフローは pad_result_2.csv）。
+    読むファイルと書くファイルが同じだと壊れるので、そのときは書く方に _2 を付ける。"""
+    o = (batch or {}).get("options") or {}
+    src = _csv_name(o.get("sourceResult")) or RESULT_DEFAULT
+    own = _csv_name(o.get("resultName")) or (RESULT_DEFAULT_2 if details_from_result else RESULT_DEFAULT)
+    if details_from_result and own.lower() == src.lower():
+        own = own[:-4] + "_2.csv"
+    return own, src
+
+
+_CARRY_OK = re.compile(r"^\w+$")
+
+
+def carry_cols(batch: dict) -> list:
+    """結果 CSV に引き継ぐ明細の列（例 商談名）。次のフローが結果 CSV を明細にするとき使える。
+
+    「,」「、」区切りの文字か、リスト。列名に使えない文字（記号など）を含むものは使わない。"""
+    raw = ((batch or {}).get("options") or {}).get("carryCols") or ""
+    items = raw if isinstance(raw, list) else re.split(r"[,、，]", str(raw))
+    out = []
+    for c in items:
+        c = str(c).strip()
+        if c and _CARRY_OK.match(c) and c not in out:
+            out.append(c)
+    return out
+
+
 def _window_size(setup: list, win_w=0, win_h=0, opts=None) -> tuple:
     """ウィンドウサイズ。指定 → バッチ定義の options → 録画の setViewport → 既定 1250×900 の順。"""
     vw = next((s for s in setup if s.get("type") == "setViewport"), {})
@@ -1517,7 +1560,7 @@ def _robin_check_file(chk: dict, ind: str, step_no: int) -> list:
 
 def _robin_download(cands: list, name: str, indent: str, step_no: int,
                     cols: list, timeout: int = 60, save_link: bool = False,
-                    check=None, share: bool = False) -> list:
+                    check=None, share: bool = False, ev: bool = False) -> list:
     """クリックしてファイルが落ちてくるのを待ち、エビデンス名に付け替える。
 
     サーバーが付けるファイル名は事前に分からないので、押す前の数と比べて
@@ -1580,8 +1623,11 @@ def _robin_download(cands: list, name: str, indent: str, step_no: int,
     A(f"{indent}            SET RowError TO " + _robin_str(
         f"ステップ{step_no}（ダウンロード）で、落ちてきたファイル（%DlFile.Name%）の名前を"
         "%DlName% に変えられませんでした。同じ名前のファイルを開いていないか確かめてください"))
-    if check or share:
+    if check or share or ev:
         A(f"{indent}        ELSE")
+    if ev:
+        A(f"{indent}            # エビデンスの列に入れる場所（画面を撮らないフロー）")
+        A(f"{indent}            SET EvPath TO DlRenamed[0].FullName")
     if check:
         L.extend(_robin_check_file(check, indent + "            ", step_no))
     if share:
@@ -1797,7 +1843,7 @@ def _lint_robin(lines: list, log=print) -> list:
     # 黙って捨てるため、UI に選択肢があっても Robin の綴りが同じとは限らない。
     known_enums = {
         "Display.Icon": {"None", "Information", "Warning", "Question"},
-        "Display.Buttons": {"OK", "OKCancel"},
+        "Display.Buttons": {"OK", "OKCancel", "YesNoCancel"},
         "Display.DefaultButton": {"Button1", "Button2"},
         "Web.Method": {"Get", "Post", "Delete"},
         "File.IfFileExists": {"Append", "Overwrite"},
@@ -2090,13 +2136,25 @@ def parse_robin(text: str):
                                  for ln in lines)
         opts["shareDownloads"] = any(ln.startswith("File.Copy Files: DlRenamed Destination: ShareDir")
                                      for ln in lines)
-    if _robin_unstr(sets.get("DetailsFile", "")).endswith("\\pad_result.csv"):
+    _df = _robin_unstr(sets.get("DetailsFile", ""))
+    # 前のフローの結果を明細にする（以前の Robin は pad_result.csv を読むことで見分ける）
+    _from_res = "SET FromResult TO True" in lines or _df.endswith("\\pad_result.csv")
+    if _from_res:
         opts["detailsFromResult"] = True
+        if _df.startswith("%BaseDir%\\") and _csv_name(_df[len("%BaseDir%\\"):]) not in ("", RESULT_DEFAULT):
+            opts["sourceResult"] = _csv_name(_df[len("%BaseDir%\\"):])
     else:
         # BaseDir の下の明細は名前だけを残す（バッチ定義に PC のパスを入れない）
         _df = _robin_unstr(sets.get("DetailsFile", ""))
         if _df.startswith("%BaseDir%\\") and base_rel(_df[len("%BaseDir%\\"):]):
             opts["detailsName"] = base_rel(_df[len("%BaseDir%\\"):])
+    _rf = _robin_unstr(sets.get("ResultFile", ""))
+    if _rf.startswith("%BaseDir%\\"):
+        _rn = _csv_name(_rf[len("%BaseDir%\\"):])
+        if _rn and _rn != (RESULT_DEFAULT_2 if _from_res else RESULT_DEFAULT):
+            opts["resultName"] = _rn
+    if sets.get("CarryCols"):
+        opts["carryCols"] = _robin_unstr(sets["CarryCols"])
     _bd = _robin_unstr(sets.get("BaseDir", "")).rstrip("\\")
     _dd = _robin_unstr(sets.get("DlDir", "")).rstrip("\\")
     if _bd and _dd.lower().startswith((_bd + "\\").lower()):
@@ -2307,6 +2365,157 @@ def _robin_on_error(ind: str, var: str) -> list:
     return [f"{ind}ON ERROR", f"{ind}    SET {var} TO True", f"{ind}END"]
 
 
+def flow_summary(batch: dict, details_from_result: bool) -> list:
+    """変換したフローの、結果 CSV・共有フォルダの設定（入れ忘れに気づけるように出す）。"""
+    own, src = result_files(batch, details_from_result)
+    out = ["結果 CSV: " + own + (f"（明細は前のフローの結果 {src}）" if details_from_result else "")]
+    carry = carry_cols(batch)
+    if carry:
+        out.append("結果 CSV に引き継ぐ明細の列: " + " / ".join(carry))
+    sh = share_of(batch)
+    if sh:
+        what = "・".join(([SHARE_WHAT_SHOTS] if sh["shots"] else [])
+                        + ([SHARE_WHAT_DOWNLOADS] if sh["downloads"] else []))
+        out.append(f"共有フォルダ: {sh['folder']} に置く（{what}）")
+    else:
+        out.append("共有フォルダ: 置かない")
+    return out
+
+
+SHARE_WHAT_SHOTS = "エビデンス"
+SHARE_WHAT_DOWNLOADS = "ダウンロードしたファイル"
+
+
+RETRY_FIXED = ["結果", "理由", "エビデンス", "実行日時"]
+
+
+def _robin_retry_ask(id_col: str, caps: list, res_name: str) -> list:
+    """流し始めに前回の結果 CSV を見て、失敗・未実行の件だけ流し直すかをダイアログで聞く。
+
+    ［はい］なら RetryMode = True（成功した件は前回の記録を残し、それ以外を流す）、
+    ［いいえ］なら明細の最初から、［キャンセル］なら Halt。失敗も未実行も無ければ聞かない。
+    前回の結果に、いまのフローの列がそろっていない（フローを作り直した）ときも聞かない。
+    以前は Robin の RetryMode を手で True に書き換えていた。チームメンバーがメモ帳で
+    直さずに済むように、ここで聞く。ボタンの値（Yes / No / Cancel）は実機で確かめた。"""
+    i1, i2, i3, i4 = "    ", "        ", "            ", "                "
+    E = _robin_str("")
+    need = [id_col] + RETRY_FIXED + [c for c in caps if c not in RETRY_FIXED and c != id_col]
+    out = ["# ---------- 前回の結果を見て、失敗・未実行の件だけ流し直すかを聞く ----------",
+           f"# 結果 CSV（{res_name}）に「失敗」か「未実行」の行があれば、流し始めに聞く。",
+           "#   ［はい］その件だけ流す（前回「成功」した件は、前回の記録をそのまま残す）",
+           "#   ［いいえ］明細の最初から流す　［キャンセル］流さずにやめる",
+           "# 無ければ聞かずに最初から流す。前回の結果の列が今のフローと違うときも聞かない",
+           f"SET PrevOkIds TO {_robin_str(',')}",
+           "SET KeptCount TO 0",
+           "IF Halt = False THEN",
+           f"{i1}IF (File.IfFile.Exists File: ResultFile) THEN",
+           f"{i2}SET PrevErr TO False",
+           f"{i2}SET PrevMiss TO False",
+           f"{i2}File.ReadTextFromFile.ReadTextAsList File: ResultFile "
+           "Encoding: File.TextFileEncoding.UTF8 Contents=> PrevLines"]
+    out += _robin_on_error(i2, "PrevErr")
+    out += [f"{i2}IF PrevErr = False THEN",
+            f"{i3}IF PrevLines.Count = 0 THEN",
+            f"{i4}SET PrevMiss TO True",
+            f"{i3}ELSE",
+            f"{i4}SET PrevHead TO $''',%PrevLines[0]%,'''"]
+    for c in need:
+        out += [f"{i4}Text.Replace.ReplaceText Text: PrevHead TextToFind: {_robin_str(',' + c + ',')} "
+                "IgnoreCase: False ReplaceWith: $'''%''%''' ActivateEscapeSequences: False "
+                "ComparisonType: Text.TextComparisonType.Ordinal Result=> PrevRep",
+                f"{i4}IF PrevRep = PrevHead THEN",
+                f"{i4}    SET PrevMiss TO True",
+                f"{i4}END"]
+    out += [f"{i3}END",
+            f"{i3}IF PrevMiss THEN",
+            f"{i4}File.WriteText File: LogFile TextToWrite: "
+            + _robin_str("前回の結果（%ResultFile%）の列が今のフローと違うので、再実行は聞かずに最初から流します")
+            + " AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8",
+            f"{i3}ELSE",
+            f"{i4}File.ReadFromCSVFile.ReadCSV CSVFile: ResultFile "
+            "Encoding: File.CSVEncoding.UTF8 TrimFields: True "
+            "FirstLineContainsColumnNames: True "
+            "ColumnsSeparator: File.CSVColumnsSeparator.Comma CSVTable=> PrevRows"]
+    out += _robin_on_error(i4, "PrevErr")
+    out += [f"{i3}END",
+            f"{i2}END",
+            f"{i2}IF PrevErr = False AND PrevMiss = False THEN",
+            f"{i3}SET PrevNg TO 0",
+            f"{i3}SET PrevUndone TO 0",
+            f"{i3}LOOP FOREACH PrevRow IN PrevRows",
+            f"{i4}SET PrevId TO PrevRow['{id_col}']",
+            f"{i4}SET PrevRes TO PrevRow['結果']",
+            f"{i4}IF PrevRes = {_robin_str('失敗')} THEN",
+            f"{i4}    SET PrevNg TO PrevNg + 1",
+            f"{i4}END",
+            f"{i4}IF PrevRes = {_robin_str('未実行')} THEN",
+            f"{i4}    SET PrevUndone TO PrevUndone + 1",
+            f"{i4}END",
+            f"{i4}IF PrevRes = {_robin_str('成功')} THEN",
+            f"{i4}    SET PrevOkIds TO $'''%PrevOkIds%%PrevId%,'''",
+            f"{i4}END",
+            f"{i3}END",
+            f"{i3}SET PrevTodo TO PrevNg + PrevUndone",
+            f"{i3}IF PrevTodo > 0 THEN",
+            f"{i4}Display.ShowMessageDialog.ShowMessage Title: {_robin_str('前回の結果')} Message: "
+            + _robin_str(f"前回の結果（{res_name}）に、失敗 %PrevNg% 件・未実行 %PrevUndone% 件があります。"
+                         "その件だけ流し直しますか？\n\n"
+                         "［はい］失敗・未実行の件だけ（成功した件は前回の記録を残す）\n"
+                         "［いいえ］明細の最初から\n"
+                         "［キャンセル］やめる")
+            + " Icon: Display.Icon.Question Buttons: Display.Buttons.YesNoCancel "
+            "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> RetryAns",
+            f"{i4}IF RetryAns = {_robin_str('Yes')} THEN",
+            f"{i4}    SET RetryMode TO True",
+            f"{i4}    File.WriteText File: LogFile TextToWrite: "
+            + _robin_str("再実行：前回の失敗 %PrevNg% 件・未実行 %PrevUndone% 件だけ流す")
+            + " AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8",
+            f"{i4}END",
+            f"{i4}IF RetryAns = {_robin_str('Cancel')} THEN",
+            f"{i4}    SET Halt TO True",
+            f"{i4}    SET HaltReason TO {_robin_str('前回の結果を見て、流すのをやめました（キャンセル）')}",
+            f"{i4}END",
+            f"{i3}END",
+            f"{i2}END",
+            f"{i1}END",
+            "END"]
+    return out
+
+
+def _robin_retry_keep(id_col: str, caps: list, carry_vals: str, ind: str) -> list:
+    """再実行のとき、前回「成功」した件は流さずに、前回の記録をそのまま結果 CSV に書く。
+
+    結果 CSV は毎回書き直すので、残さないと成功した件の記録（取った要求 ID など）が消える。"""
+    i2, i3, i4 = ind + "    ", ind + "        ", ind + "            "
+    vals = RETRY_FIXED[1:] + [c for c in caps if c not in RETRY_FIXED and c != id_col]
+    out = [f"{ind}# 再実行では、前回「成功」した件は流さずに、前回の記録をそのまま残す",
+           f"{ind}IF RetryMode THEN",
+           f"{i2}Text.Replace.ReplaceText Text: PrevOkIds TextToFind: {_robin_str(',%RowId%,')} "
+           "IgnoreCase: False ReplaceWith: $'''%''%''' ActivateEscapeSequences: False "
+           "ComparisonType: Text.TextComparisonType.Ordinal Result=> PrevOkRep",
+           f"{i2}IF PrevOkRep <> PrevOkIds THEN"]
+    for k in range(len(vals)):
+        out.append(f"{i3}SET PrevV{k + 1} TO {_robin_str('')}")
+    out += [f"{i3}LOOP FOREACH PrevRow IN PrevRows",
+            f"{i4}SET PrevId TO PrevRow['{id_col}']",
+            f"{i4}IF PrevId = RowId THEN"]
+    for k, c in enumerate(vals):
+        out.append(f"{i4}    SET PrevV{k + 1} TO PrevRow['{c}']")
+    out += [f"{i4}    EXIT LOOP",
+            f"{i4}END",
+            f"{i3}END",
+            f"{i3}SET KeptCount TO KeptCount + 1"]
+    # 理由・エビデンス・実行日時、画面から取った値（要求 ID など）は前回のまま
+    line = ("%RowId%,%RowKey%,成功,\"%PrevV1%\",\"%PrevV2%\",%PrevV3%"
+            + "".join(f",\"%PrevV{k + 1}%\"" for k in range(3, len(vals))) + carry_vals)
+    out += [f"{i3}File.WriteText File: ResultFile TextToWrite: $'''{line}''' "
+            "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8",
+            f"{i3}NEXT LOOP",
+            f"{i2}END",
+            f"{ind}END"]
+    return out
+
+
 def _robin_check_columns(cols: list, from_result: bool, ind: str) -> list:
     """明細（CSV）に使う列がそろっているか、繰り返しを始める前に確かめる。足りなければ Halt。
 
@@ -2316,7 +2525,7 @@ def _robin_check_columns(cols: list, from_result: bool, ind: str) -> list:
     1 行目（列名）を文字として読み、「,列名,」が含まれるかを見る（含まれていれば、その文字を
     消すと変わる）。SET には「エラー発生時」が付けられず、列を取り出すアクションも無いため。
     実機で、1 行目は「プロジェクト番号,発注番号,結果,…」のまま読めることを確かめた。
-    Excel の明細は文字で読めないので確かめない。再実行のときは結果 CSV を読むので見ない。"""
+    Excel の明細は文字で読めないので確かめない。再実行のときも同じ明細を読むので確かめる。"""
     need = []
     for c in list(cols) + (["結果"] if from_result else ["skip"]):
         if c not in need:
@@ -2325,7 +2534,7 @@ def _robin_check_columns(cols: list, from_result: bool, ind: str) -> list:
     out = [f"{ind}# 使う列がそろっているか、始める前に確かめる（無いと途中で PAD ごと止まり、原因が分かりにくい）。",
            f"{ind}# 1 行目（列名）を文字で読み、「,列名,」を消して変わらなければ、その列は無い",
            f"{ind}SET MissCols TO {_robin_str('')}",
-           f"{ind}IF RetryMode = False THEN",
+           f"{ind}IF Halt = False THEN",
            f"{i2}File.ReadTextFromFile.ReadTextAsList File: DetailsFile "
            "Encoding: File.TextFileEncoding.UTF8 Contents=> DetLines",
            f"{i2}SET DetHead TO $\'\'\',%DetLines[0]%,\'\'\'"]
@@ -2338,7 +2547,8 @@ def _robin_check_columns(cols: list, from_result: bool, ind: str) -> list:
                 f"{i2}END"]
     if from_result:
         why = ("前のフローの結果（%DetailsFile%）に、使う列 %MissCols% がありません。"
-               "別のフローを流して結果 CSV が上書きされていないか確かめ、前のフローから流し直してください")
+               "前のフローの「結果 CSV に引き継ぐ明細の列」に入っているか、別のフローを流して結果 CSV が"
+               "上書きされていないかを確かめてください")
     else:
         why = "明細（%DetailsFile%）に、使う列 %MissCols% がありません。列名を確かめてください"
     out += [f"{ind}END",
@@ -2350,7 +2560,7 @@ def _robin_check_columns(cols: list, from_result: bool, ind: str) -> list:
 
 
 def _robin_read_xlsx(ind: str, csv_read: str) -> list:
-    """明細を Excel から読む（再実行のときは結果 CSV なので CSV のまま）。"""
+    """明細を Excel から読む。"""
     i2, i3 = ind + "    ", ind + "        "
     out = [
         f"{ind}IF DetailsXlsx THEN",
@@ -2849,6 +3059,23 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     # 列名を先に確定させる（結果 CSV のヘッダーで業務キーの列名が必要）
     for _sec in (setup, loop_steps, recover, teardown):
         _prescan_cols(_sec, cols)
+    # ID 列と業務キーは、操作で使う列で決める（下で足す列は業務キーにしない）
+    key_cols = list(cols)
+    key_head = key_cols[1] if len(key_cols) > 1 else "業務キー"
+    # 結果 CSV の名前（このフロー・前のフロー）と、結果 CSV に引き継ぐ明細の列
+    own_res, src_res = result_files(batch, details_from_result)
+    carry = carry_cols(batch)
+    # エビデンス名・共有フォルダの {{列名}} と引き継ぐ列も、始める前の点検に入れる。
+    # 無い列を 1 件目で読みに行くと、PAD ごと止まって原因が分かりにくいため
+    _marks = [m.group(1) for m in _COL_MARK.finditer(str(shot_name))]
+    if share:
+        _marks += [m.group(1) for m in _COL_MARK.finditer(str(share["folder"]))]
+    for _c in _marks + carry:
+        if _c not in cols:
+            cols.append(_c)
+    # ダウンロードだけで画面を撮らないフローは、エビデンスの列に落ちてきたファイルの場所を入れる
+    dl_only = (any(s.get("type") == "download" for s in loop_steps)
+               and not any(s.get("type") == "screenshot" for s in loop_steps))
 
     # 起点へ戻る URL（recover が空のときのフォールバックに使う）
     start_url = ""
@@ -2873,11 +3100,16 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     # 明細が Excel（.xlsx）なら、PAD の Excel アクションで「明細」シートを読み、
     # 最後に結果 CSV から見る用の xlsx を作る。前のバッチの結果を読むときは CSV。
     xlsx = details_is_xlsx(details_path) and not details_from_result
-    _cap_blank = "," * len(caps)
-    _cap_vals = "".join(f",%Cap{i + 1}%" for i in range(len(caps)))
+    # 結果 CSV に引き継ぐ明細の列は、いちばん右に足す（すでにある列名と同じものは足さない）
+    _fixed = [id_col, key_head, "結果", "理由", "エビデンス", "実行日時"] + caps
+    carry = [c for c in carry if c not in _fixed]
+    _carry_head = "".join("," + c for c in carry)
+    _carry_vals = "".join(',"' + _to_robin_var("{{" + c + "}}", cols) + '"' for c in carry)
+    _cap_blank = "," * len(caps) + _carry_vals
+    _cap_vals = "".join(f",%Cap{i + 1}%" for i in range(len(caps))) + _carry_vals
     # 成功の行の理由。共有フォルダに置けなかったときだけ、そのことが入る
     _ok_reason = '"%ShareWarn%"' if share else ""
-    _mkeys = " ／ ".join(cols[1:]) if len(cols) > 1 else "なし"
+    _mkeys = " ／ ".join(key_cols[1:]) if len(key_cols) > 1 else "なし"
     A(f"# タイトル: {_mtitle}")
     A(f"# 処理内容：明細 1 件につき {_mloop} 操作を繰り返す"
       f"（ID列: {id_col} ／ 業務キー: {_mkeys}）")
@@ -2966,7 +3198,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A("# False にしてもログ（pad_progress.log）には必ず 1 行残る。")
     A("# False でも、バージョンが合わないときと、取得・起動に失敗したときは必ず出る")
     A(f"SET ShowDriverInfo TO {'True' if show_driver_info else 'False'}")
-    A("# 失敗分だけを再実行するとき True（読み込み元と出力先が自動で切り替わる）")
+    A("# 失敗・未実行の件だけを流し直すか。流し始めに、前回の結果を見てダイアログで聞く")
     A("SET RetryMode TO False")
     A("")
     # ファイル名はブラウザーで決まる。置き場所（フォルダ）は両方で共通。
@@ -2981,29 +3213,24 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A("SET DriverUrl TO $'''http://127.0.0.1:9515'''")
     if details_from_result:
         A("# --- 明細の読み込み元 ---")
-        A("# **前のバッチ（登録側）の結果 CSV を明細として読む。**")
+        A("# **前のフロー（登録側）の結果 CSV を明細として読む。**")
         A("# 登録側が記録した番号（要求 ID など）を、そのまま使うため。")
-        A("#   前のバッチ  pad_result.csv       … 要求 ID などの列つき")
-        A("#   このバッチ  pad_result_2.csv     … こちらの結果はここへ")
+        A(f"#   前のフローの結果  {src_res}  … 要求 ID などの列つき")
+        A(f"#   このフローの結果  {own_res}  … こちらの結果はここへ")
         A("# 同じファイルを読みながら書くと壊れるので、出力先を分けてある。")
-        A("SET DetailsFile TO $'''%BaseDir%\\\\pad_result.csv'''")
-        A("SET ResultFile TO $'''%BaseDir%\\\\pad_result_2.csv'''")
+        A("SET FromResult TO True")
+        A(f"SET DetailsFile TO {_robin_str('%BaseDir%' + chr(92) + src_res)}")
     else:
         A(f"SET DetailsFile TO {_robin_under_base(details_path, out_dir)}")
-        A("SET ResultFile TO $'''%BaseDir%\\\\pad_result.csv'''")
-    # 再実行の切り替えは、普段の読み込み元・出力先を決めた**あと**に置く。
-    # 前に置くと、すぐ下の SET で普段の明細に戻ってしまい、再実行にならない。
+    A("# このフローの結果 CSV。フローごとに名前を分けると、別のフローを流しても上書きされない")
+    A(f"SET ResultFile TO {_robin_str('%BaseDir%' + chr(92) + own_res)}")
     if xlsx:
         A("# 明細は Excel。「明細」シートの 1 行目を列名として読む")
         A("SET DetailsXlsx TO True")
-    _res = "pad_result_2" if details_from_result else "pad_result"
-    A("# 失敗分の再実行では、この結果 CSV を明細として読み直す（出力先は別名）")
-    A("IF RetryMode THEN")
-    A(f"    SET DetailsFile TO $'''%BaseDir%\\\\{_res}.csv'''")
-    A(f"    SET ResultFile TO $'''%BaseDir%\\\\{_res}_retry.csv'''")
-    if xlsx:
-        A("    SET DetailsXlsx TO False")
-    A("END")
+    if carry:
+        A("# 結果 CSV のいちばん右に引き継ぐ明細の列（次のフローが結果 CSV を明細にするとき使う）。")
+        A("# ここは記録用。変えるときは変換器の「結果 CSV に引き継ぐ明細の列」で変換し直す")
+        A(f"SET CarryCols TO {_robin_str(','.join(carry))}")
     A("SET LogFile TO $'''%BaseDir%\\\\pad_progress.log'''")
     A("# ブラウザーのウィンドウサイズ。**エビデンスに写る範囲はここで決まる。**")
     A("# 複数の PC に配布する場合は、一番小さい画面に収まる値にそろえること。")
@@ -3093,6 +3320,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     if share:
         L.extend(_robin_share_start(""))
         A("")
+    L.extend(_robin_retry_ask(id_col, caps, own_res))
+    A("")
     _emit_proxy_auto(A)
     A("# ドライバーをどう用意したか。ログとダイアログに出す。")
     _fx = _robin_str("固定パス（AutoDriver=False のためブラウザー更新時は手動で入れ替え）")
@@ -3551,7 +3780,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
 
     # ---- 明細読み込み ----
     # SET の右辺で変数を参照するときは % で囲まない（%Col2% と書くと貼り付けが弾かれる）
-    key_ref = "Col2" if len(cols) > 1 else "$''''''"
+    key_ref = "Col2" if len(key_cols) > 1 else "$''''''"
     A("# ダウンロードの受け取り先。すでにあってもエラーにはならない。")
     _dl_parent, _, _dl_leaf = _dl_dir.rstrip(chr(92)).rpartition(chr(92))
     A(f"Folder.Create FolderPath: {_robin_str(_dl_parent)} "
@@ -3577,11 +3806,10 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         A("IF Halt = False THEN")
     A("    # 結果 CSV は、そのまま明細として読み直せる列構成にする。")
     A("    # ID だけでなく業務キーも入れないと、再実行で対象を特定できない。")
-    key_head = cols[1] if len(cols) > 1 else "業務キー"
     # 画面から読み取った値も列にする。次のバッチの明細としてそのまま渡せる。
     _cap_head = "".join("," + c for c in caps)
     A(f"    File.WriteText File: ResultFile "
-      f"TextToWrite: $'''{id_col},{key_head},結果,理由,エビデンス,実行日時{_cap_head}''' "
+      f"TextToWrite: $'''{id_col},{key_head},結果,理由,エビデンス,実行日時{_cap_head}{_carry_head}''' "
       f"AppendNewLine: True IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8")
     A("    SET OkCount TO 0")
     A("    SET NgCount TO 0")
@@ -3605,47 +3833,29 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     for _i in range(len(caps)):
         A(f"{inner}SET Cap{_i + 1} TO $''''''")
     A("")
-    A(f"{inner}# 再実行モードでは「失敗」行だけを対象にする")
-    A(f"{inner}IF RetryMode THEN")
-    A(f"{inner}    # 対象は「失敗」と「未実行」。未実行は件数上限で打ち切った行で、")
-    A(f"{inner}    # これを外すと上限を刻んで回したとき続きが流せない。")
-    A(f"{inner}    SET DoRow TO False")
-    A(f"{inner}    IF Row['結果'] = {_robin_str('失敗')} THEN")
-    A(f"{inner}        SET DoRow TO True")
-    A(f"{inner}    END")
-    A(f"{inner}    IF Row['結果'] = {_robin_str('未実行')} THEN")
-    A(f"{inner}        SET DoRow TO True")
-    A(f"{inner}    END")
-    A(f"{inner}    IF DoRow = False THEN")
-    A(f"{inner}        NEXT LOOP")
-    A(f"{inner}    END")
-    A(f"{inner}END")
+    L.extend(_robin_retry_keep(id_col, caps, _carry_vals, inner))
     A("")
     # 結果 CSV を明細にする場合も skip 列が無い。判定ごと出さない。
     # 「列が見つかりません」で止まり、原因が分かりにくいため。
     if details_from_result:
         A(f"{inner}# 明細が結果 CSV なので skip 列は無い。代わりに、前のフローで「成功」していない行は飛ばす。")
         A(f"{inner}# 前のフローでスキップ・失敗した行は、そこで取るはずだった値（要求ID など）が空のため。")
-        A(f"{inner}# 空のまま進めると、関係ない行のリンクを拾っていた（実機の検収状況）。再実行のときは見ない")
-        A(f"{inner}IF RetryMode = False THEN")
-        A(f"{inner}    IF Row['結果'] <> $'''成功''' THEN")
-        A(f"{inner}        SET SkipCount TO SkipCount + 1")
-        A(f"{inner}        File.WriteText File: ResultFile "
+        A(f"{inner}# 空のまま進めると、関係ない行のリンクを拾っていた（実機の検収状況）")
+        A(f"{inner}IF Row['結果'] <> $'''成功''' THEN")
+        A(f"{inner}    SET SkipCount TO SkipCount + 1")
+        A(f"{inner}    File.WriteText File: ResultFile "
           f"TextToWrite: $'''%RowId%,%RowKey%,スキップ,\"前のフローで成功していない\",,{_cap_blank}''' "
           "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
-        A(f"{inner}        NEXT LOOP")
-        A(f"{inner}    END")
+        A(f"{inner}    NEXT LOOP")
         A(f"{inner}END")
     else:
-        A(f"{inner}# skip 列に値がある行は飛ばす（再実行 CSV には skip 列が無いので除外）")
-        A(f"{inner}IF RetryMode = False THEN")
-        A(f"{inner}    IF Row['skip'] <> $'''''' THEN")
-        A(f"{inner}        SET SkipCount TO SkipCount + 1")
-        A(f"{inner}        File.WriteText File: ResultFile "
+        A(f"{inner}# skip 列に値がある行は飛ばす")
+        A(f"{inner}IF Row['skip'] <> $'''''' THEN")
+        A(f"{inner}    SET SkipCount TO SkipCount + 1")
+        A(f"{inner}    File.WriteText File: ResultFile "
           f"TextToWrite: $'''%RowId%,%RowKey%,スキップ,,,{_cap_blank}''' AppendNewLine: True "
           "IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
-        A(f"{inner}        NEXT LOOP")
-        A(f"{inner}    END")
+        A(f"{inner}    NEXT LOOP")
         A(f"{inner}END")
     A("")
     A(f"{inner}# 件数上限。打ち切った行も記録に残す（どこから再開するか分かる）")
@@ -3710,6 +3920,9 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         A(_ln)
     A(f"{inner}SET ShotPath TO $'''%ShotDir%\\\\%ShotName%.png'''")
     A(f"{inner}SET FailShot TO $'''%ShotDir%\\\\fail_%ShotName%.png'''")
+    if dl_only:
+        A(f"{inner}# 画面を撮らないフローなので、エビデンスの列には落ちてきたファイルの場所を入れる")
+        A(f"{inner}SET EvPath TO {_robin_str('')}")
     if share:
         L.extend(_robin_share_dir(share["folder"], cols, inner))
     A(f"{inner}File.WriteText File: LogFile "
@@ -3766,7 +3979,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
             L.extend(_robin_download(cands, st.get("name", "") or shot_name,
                                      inner, m, cols, save_link=bool(st.get("saveLink")),
                                      check=check_of(st),
-                                     share=bool(share and share["downloads"])))
+                                     share=bool(share and share["downloads"]),
+                                     ev=dl_only))
             L.extend(_robin_fail(inner, _cap_vals))
             A("")
             continue
@@ -3796,11 +4010,12 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
             continue
     _GEN["frame"] = None
 
+    _ev = "%EvPath%" if dl_only else "%ShotPath%"
     A(f"{inner}# ここまで来たら成功")
     A(f"{inner}SET PrevFailed TO False")
     A(f"{inner}SET OkCount TO OkCount + 1")
     A(f"{inner}File.WriteText File: ResultFile "
-      f"TextToWrite: $'''%RowId%,%RowKey%,成功,{_ok_reason},\"%ShotPath%\",%RecStamp%{_cap_vals}''' "
+      f"TextToWrite: $'''%RowId%,%RowKey%,成功,{_ok_reason},\"{_ev}\",%RecStamp%{_cap_vals}''' "
       "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
     A(f"{inner}File.WriteText File: LogFile "
       "TextToWrite: $'''[%RecStamp%] %RowId% / %RowKey% 成功''' AppendNewLine: True "
@@ -3832,16 +4047,21 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         result_xlsx = bool(((batch or {}).get("options") or {}).get("resultXlsx"))
     make_xls = bool(xlsx and result_xlsx)
     if make_xls:
-        L.extend(_robin_result_xlsx(6 + len(caps)))
+        L.extend(_robin_result_xlsx(6 + len(caps) + len(carry)))
     A("# ================= 後片付け =================")
     A("# セッションを張れなかったときは QuitUrl が無いので投げない。")
     A("IF SessionOk THEN")
     A(_web("QuitUrl", "Delete", None, "QuitResp", "QuitStatus"))
     A("END")
     A("System.TerminateProcess.TerminateProcessByName ProcessName: DriverProc")
+    A("# 件数。再実行のときは、前回の成功のまま残した件数も出す")
+    A(f"SET DoneMsg TO {_robin_str('成功 %OkCount% / 失敗 %NgCount% / スキップ %SkipCount%')}")
+    A("IF RetryMode THEN")
+    A(f"    SET DoneMsg TO {_robin_str('%DoneMsg% / 前回の成功のまま %KeptCount%')}")
+    A("END")
     A("IF Halt = False THEN")
     A("    Display.ShowMessageDialog.ShowMessage Title: $'''完了''' "
-      "Message: $'''成功 %OkCount% / 失敗 %NgCount% / スキップ %SkipCount%"
+      "Message: $'''%DoneMsg%"
       "（上限 %MaxItems% 件）  結果CSV: %ResultFile%" +
       ("%XlsNote%" if make_xls else "") + "''' "
       "Icon: Display.Icon.Information Buttons: Display.Buttons.OK "
@@ -4127,9 +4347,9 @@ def main() -> None:
                         "@ID@ / @KEY@ / @STAMP@ と {{列名}} を差し込める。"
                         "例: 【注文受諾】{{プロジェクト番号}}_〇〇株式会社")
     p.add_argument("--details-from-result", action="store_true",
-                   help="明細として、前のバッチの結果 CSV（pad_result.csv）を読む。"
+                   help="明細として、前のフローの結果 CSV（バッチ定義の options.sourceResult。空なら pad_result.csv）を読む。"
                         "登録側が capture で記録した番号をそのまま使うとき。"
-                        "こちらの結果は pad_result_2.csv に出る")
+                        "こちらの結果は options.resultName（空なら pad_result_2.csv）に出る")
     p.add_argument("--download-dir", default="",
                    help="ダウンロードの受け取り先（既定: BaseDir の下の download）。"
                         "実行環境のパスを渡すこと。"
@@ -4261,6 +4481,8 @@ def main() -> None:
         for w in _warn_unsupported_steps(batch):
             print("  ⚠ " + w)
         print(f"   → .js は PAD 実行 PC の {args.pad_out_dir} に置くこと")
+        for ln in flow_summary(batch, args.details_from_result):
+            print("   " + ln)
         if not args.trace:
             return
 

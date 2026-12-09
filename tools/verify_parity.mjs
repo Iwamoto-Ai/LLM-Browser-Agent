@@ -73,6 +73,19 @@ const SHARE_BATCH = path.join(os.tmpdir(), "parity_share_batch.json");
   fs.writeFileSync(SHARE_BATCH, JSON.stringify(b, null, 2), "utf8");
 }
 
+// 結果 CSV の名前・前のフローの結果・引き継ぐ列、画面を撮らずにダウンロードだけするフロー
+const RESULT_BATCH = path.join(os.tmpdir(), "parity_result_batch.json");
+{
+  const b = JSON.parse(fs.readFileSync("tests/fixtures/robin_parse_rich_batch.json", "utf8"));
+  b.options = Object.assign({}, b.options || {}, { resultName: "pad_result_4_検収状況",
+                                                   sourceResult: "pad_result_3_要求ID発行.csv",
+                                                   carryCols: "商談名、件名",
+                                                   shareFolder: "{{商談名}}\\30.検収情報",
+                                                   shareShots: false, shareDownloads: true });
+  b.loop = b.loop.filter((st) => st.type !== "screenshot");
+  fs.writeFileSync(RESULT_BATCH, JSON.stringify(b, null, 2), "utf8");
+}
+
 const cases = [
   { batch: "examples/pad/pad_sample_batch.json", idCol: "ID",
     details: "C:\\temp\\sample_batch.csv", browser: "edge" },
@@ -110,6 +123,11 @@ const cases = [
   { batch: SHARE_BATCH, idCol: "番号", details: "C:\\temp\\d.csv", browser: "edge",
     py: ["--share-root", "~\\Box\\SalesforceV3\\商談"], js: { shareRoot: "~\\Box\\SalesforceV3\\商談" },
     label: "共有フォルダへのコピー" },
+  { batch: RESULT_BATCH, idCol: "番号", details: "C:\\parity_no_such_dir\\pad_result.csv", browser: "edge",
+    py: ["--details-from-result", "--share-root", "~\\Box"], js: { detailsFromResult: true, shareRoot: "~\\Box" },
+    label: "結果 CSV の名前・引き継ぐ列・ダウンロードだけ" },
+  { batch: RESULT_BATCH, idCol: "番号", details: "C:\\temp\\d.csv", browser: "edge",
+    label: "結果 CSV の名前・引き継ぐ列（明細から）" },
   { batch: FLOW_BATCH, idCol: null, details: null, browser: "chrome",
     label: "フローの設定をバッチ定義から（明細ファイル名・ダウンロードのフォルダ名・ID 列）" },
   { batch: SITE_BATCH, idCol: "プロジェクト番号",
@@ -176,7 +194,7 @@ for (const c of cases) {
   const robins = [];
   const py = path.join(os.tmpdir(), "py.robin.txt");
   for (const b of ["recordings/edi2_practice_batch.json", "tests/fixtures/robin_parse_rich_batch.json",
-                   SITE_BATCH, "recordings/edi_practice_batch.json", CHECK_BATCH, FLOW_BATCH, SHARE_BATCH]) {
+                   SITE_BATCH, "recordings/edi_practice_batch.json", CHECK_BATCH, FLOW_BATCH, SHARE_BATCH, RESULT_BATCH]) {
     execFileSync(PY, ["pad_webdriver_ref.py", "--batch", b, "--details", "C:\\temp\\d.csv",
       "--id-column", (PadConvert.loadRecording(fs.readFileSync(b, "utf8")).options || {}).idCol || "ID", "--robin", py,
       "--pad-out-dir", "C:\\temp"], { stdio: "pipe" });

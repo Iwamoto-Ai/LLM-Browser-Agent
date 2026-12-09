@@ -500,6 +500,63 @@ for (const key of ["setup", "loop", "recover"]) {
   if (d.getElementById("shareRoot").value === "") { errors.push("最初からやり直しで PC の共有フォルダの置き場所まで消えた"); }
 }
 
+// 結果 CSV の名前・読む結果・引き継ぐ列: 欄に入れて変換すると Robin に入り、変換したときのメッセージに
+// 結果 CSV と共有フォルダの設定が出る（共有フォルダの入れ忘れに気づけるように）
+{
+  d.getElementById("resetAll").click();
+  const input = d.getElementById("batchFile");
+  const bj = fs.readFileSync("recordings/edi2_fetch_batch.json", "utf8");
+  Object.defineProperty(input, "files", { value: [new dom.window.File([bj], "fetch.json")], configurable: true });
+  input.dispatchEvent(new dom.window.Event("change"));
+  await new Promise((res) => setTimeout(res, 300));
+  for (const id of ["resultName", "sourceResult", "carryCols", "resultNameWarn", "sourceResultWarn"]) {
+    if (!d.getElementById(id)) { errors.push("要素が無い: #" + id); }
+  }
+  // このフローは前のフローの結果を読む（バッチ定義の設定）
+  const fr = d.getElementById("detailsFromResult");
+  if (!fr.checked || d.getElementById("sourceResult").disabled) { errors.push("前の結果を読むのに読む結果ファイル名が灰色"); }
+  fr.checked = false; fr.dispatchEvent(new dom.window.Event("change"));
+  if (!d.getElementById("sourceResult").disabled) { errors.push("前の結果を読まないのに読む結果ファイル名が使える"); }
+  d.getElementById("idcol").value = "プロジェクト番号";
+  d.getElementById("run").click();
+  await new Promise((res) => setTimeout(res, 100));
+  let msg = d.getElementById("msg").textContent;
+  if (msg.indexOf("結果 CSV: pad_result.csv") < 0 || msg.indexOf("共有フォルダ: 置かない") < 0) {
+    errors.push("変換したときに結果 CSV・共有フォルダの設定が出ない: " + msg.slice(0, 300));
+  }
+  fr.checked = true; fr.dispatchEvent(new dom.window.Event("change"));
+  d.getElementById("resultName").value = "pad_result_4_検収状況";
+  d.getElementById("sourceResult").value = "pad_result_3_要求ID発行.csv";
+  d.getElementById("carryCols").value = "商談名";
+  d.getElementById("shareFolder").value = "{{商談名}}\\30.検収情報";
+  d.getElementById("shareShots").checked = false;
+  d.getElementById("shareDownloads").checked = true;
+  d.getElementById("run").click();
+  await new Promise((res) => setTimeout(res, 100));
+  const out = d.getElementById("out").value;
+  for (const want of ["SET DetailsFile TO $'''%BaseDir%\\\\pad_result_3_要求ID発行.csv'''",
+                      "SET ResultFile TO $'''%BaseDir%\\\\pad_result_4_検収状況.csv'''",
+                      "SET CarryCols TO $'''商談名'''", "Buttons: Display.Buttons.YesNoCancel"]) {
+    if (out.indexOf(want) < 0) { errors.push("Robin に入っていない: " + want); }
+  }
+  msg = d.getElementById("msg").textContent;
+  if (msg.indexOf("共有フォルダ: {{商談名}}\\30.検収情報 に置く（ダウンロードしたファイル）") < 0 ||
+      msg.indexOf("結果 CSV に引き継ぐ明細の列: 商談名") < 0 || msg.indexOf("「商談名」の列があるか") < 0) {
+    errors.push("変換したときのメッセージに共有フォルダ・引き継ぐ列・列の注意が出ない: " + msg.slice(0, 400));
+  }
+  // 埋め込みのバッチ定義に入る
+  const back = dom.window.PadConvert.extractBatchFromRobin(out).batch;
+  const o = (back && back.options) || {};
+  if (o.resultName !== "pad_result_4_検収状況" || o.sourceResult !== "pad_result_3_要求ID発行.csv" ||
+      o.carryCols !== "商談名") {
+    errors.push("結果 CSV の名前・読む結果・引き継ぐ列がバッチ定義に入らない: " + JSON.stringify(o));
+  }
+  d.getElementById("resetAll").click();
+  if (d.getElementById("resultName").value || d.getElementById("carryCols").value) {
+    errors.push("最初からやり直しで結果 CSV の名前・引き継ぐ列が消えない");
+  }
+}
+
 // 背景色を固定したメッセージ欄に文字色が付いているか（ダークモードで白文字になる事故の防止）
 const css = [...d.querySelectorAll("style")].map((s) => s.textContent).join("\n");
 for (const cls of [".warn", ".err", ".ok"]) {
