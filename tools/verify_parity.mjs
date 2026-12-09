@@ -67,7 +67,8 @@ const SHARE_BATCH = path.join(os.tmpdir(), "parity_share_batch.json");
 {
   const b = JSON.parse(fs.readFileSync("tests/fixtures/robin_parse_rich_batch.json", "utf8"));
   b.options = Object.assign({}, b.options || {}, { shareFolder: "{{件名}}\\10.受注申請",
-                                                   shareShots: true, shareDownloads: true });
+                                                   shareShots: true, shareDownloads: true,
+                                                   shareWait: 5, shareTries: 2 });
   const dls = b.loop.filter((st) => st.type === "download");
   dls[0].checkFile = { cells: "L11", rule: "nonempty", sheet: "", value: "" };
   fs.writeFileSync(SHARE_BATCH, JSON.stringify(b, null, 2), "utf8");

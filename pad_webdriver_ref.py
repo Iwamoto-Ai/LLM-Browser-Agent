@@ -901,6 +901,28 @@ SHARE_COL = "共有フォルダ"
 SHARE_WARN_BAD = "置けませんでした"
 
 
+SHARE_WAIT_DEFAULT = 10
+SHARE_TRIES_DEFAULT = 3
+SHARE_PENDING_HEAD = "結果ファイル,ID,コピー元,置き場所,記録日時"
+SHARE_WARN_NOTFOUND = "共有フォルダに置けませんでした（フォルダが見つかりません）："
+SHARE_WARN_COPY = "共有フォルダに置けませんでした（コピーに失敗）："
+
+
+def _clamp_int(v, lo: int, hi: int, default: int) -> int:
+    try:
+        n = int(str(v).strip())
+    except (TypeError, ValueError):
+        return default
+    return min(max(n, lo), hi)
+
+
+def share_wait_of(batch: dict) -> tuple:
+    """共有フォルダが見つからないときの待ち方（秒・回数）。既定は 10 秒を最大 3 回。"""
+    o = (batch or {}).get("options") or {}
+    return (_clamp_int(o.get("shareWait"), 1, 60, SHARE_WAIT_DEFAULT),
+            _clamp_int(o.get("shareTries"), 0, 10, SHARE_TRIES_DEFAULT))
+
+
 def share_of(batch: dict):
     """バッチ定義の共有フォルダの設定。置くフォルダが無いか、置くものが無ければ None。"""
     o = (batch or {}).get("options") or {}
@@ -909,7 +931,14 @@ def share_of(batch: dict):
     downloads = bool(o.get("shareDownloads", False))
     if not folder or not (shots or downloads):
         return None
-    return {"folder": folder, "shots": shots, "downloads": downloads}
+    wait, tries = share_wait_of(batch)
+    return {"folder": folder, "shots": shots, "downloads": downloads, "wait": wait, "tries": tries}
+
+
+def share_pending_name(own_res: str) -> str:
+    """まだ置けていないファイルの一覧の名前（このフローの結果ファイル名から作る。フローごとに分ける）。"""
+    stem = own_res[:-4] if own_res.lower().endswith(".csv") else own_res
+    return stem + "_共有フォルダ未配置.csv"
 
 
 _HOME_CMD = "powershell -NoProfile -Command [Console]::Write($env:USERPROFILE)"
@@ -961,7 +990,17 @@ def _robin_share_dir(fmt: str, cols: list, ind: str) -> list:
     return out
 
 
-SHARE_FIND_TRIES = 5
+def _robin_share_vars(wait: int, tries: int, own_res: str) -> list:
+    """共有フォルダの待ち方と、まだ置けていないファイルの一覧の場所（冒頭に置く）。"""
+    return ["# 共有フォルダが見つからないときは、ShareWaitSec 秒待って確かめ直す（最大 ShareTries 回）。",
+            "# Box Drive は、その PC で開いたことのないフォルダを読み込むのに時間がかかる。",
+            "# 変えるときは変換器の「共有フォルダが見つからないとき」で変換し直す",
+            f"SET ShareWaitSec TO {wait}",
+            f"SET ShareTries TO {tries}",
+            "# まだ置けていないファイルの一覧（このフローの分。流すたびに作り直す）。流し終わりにもう一度試し、",
+            "# それでも置けないものが残る（手で置くときの手がかり）",
+            f"SET SharePending TO {_robin_str('%BaseDir%' + chr(92) + share_pending_name(own_res))}",
+            f"SET ResultName TO {_robin_str(own_res)}"]
 
 
 def _robin_share_find(ind: str) -> list:
@@ -970,53 +1009,228 @@ def _robin_share_find(ind: str) -> list:
     Box Drive などは、その PC で開いたことのないフォルダを、あとから読みに行く。実機で、
     チームメンバーの PC で開いたことのない商談フォルダが「無い」と判定され、置けなかった
     （エクスプローラーでは開けた）。見つからないときは、中を見に行って読み込ませ、
-    少し待ってから確かめ直す（最大 SHARE_FIND_TRIES 回）。"""
-    i2, i3 = ind + "    ", ind + "        "
+    ShareWaitSec 秒待ってから確かめ直す（最大 ShareTries 回。既定は 10 秒を 3 回）。"""
+    i2, i3, i4, i5 = ind + "    ", ind + "        ", ind + "            ", ind + "                "
     return ([f"{ind}SET ShareFound TO False",
              f"{ind}SET ShareTry TO 0",
-             f"{ind}LOOP WHILE ShareFound = False AND ShareTry < {SHARE_FIND_TRIES}",
+             f"{ind}LOOP WHILE ShareFound = False AND ShareTry <= ShareTries",
              f"{i2}IF (Folder.IfFolderExists.Exists Path: ShareDir) THEN",
              f"{i3}SET ShareFound TO True",
              f"{i2}ELSE",
-             f"{i3}# 開いたことのないフォルダは、中を見に行くと読み込まれる。少し待って確かめ直す",
-             f"{i3}SET ShareListErr TO False",
-             f"{i3}" + _folder_get_sorted("ShareDir", "$" + Q_ + "*.*" + Q_, "ShareList")]
-            + _robin_on_error(i3, "ShareListErr")
-            + [f"{i3}WAIT 2",
+             f"{i3}IF ShareTry < ShareTries THEN",
+             f"{i4}# 開いたことのないフォルダは、中を見に行くと読み込まれる。待って確かめ直す",
+             f"{i4}SET ShareListErr TO False",
+             f"{i4}" + _folder_get_sorted("ShareDir", "$" + Q_ + "*.*" + Q_, "ShareList")]
+            + _robin_on_error(i4, "ShareListErr")
+            + [f"{i4}LOOP ShareW FROM 1 TO ShareWaitSec STEP 1",
+               f"{i5}WAIT 1",
+               f"{i4}END",
+               f"{i3}END",
                f"{i3}SET ShareTry TO ShareTry + 1",
                f"{i2}END",
                f"{ind}END"])
 
 
-def _robin_share_copy(files: str, ind: str) -> list:
+def _robin_share_copy(files: str, src: str, ind: str) -> list:
     """ファイルを共有フォルダへコピーする（同じ名前は上書き）。実機の Box Drive で確かめた書き方。
 
     置けなくても件は「成功」のまま、理由と結果 CSV の「共有フォルダ」の列に残す。
     「失敗」にすると、再実行で EDI の操作（注文受諾など）からやり直すことになるため。
-    ファイルは BaseDir に残っているので、あとで手で置ける。"""
+    置けなかったファイルは、まだ置けていないファイルの一覧に書き、流し終わりにもう一度試す。"""
     cap = _GEN.get("share_cap")
     if not cap:
         return []
     i2, i3, i4 = ind + "    ", ind + "        ", ind + "            "
-    return ([f"{ind}# 共有フォルダへコピーする（置けなくても件は成功のまま、理由に残す）"]
+    pend = [f"{{i}}File.WriteText File: SharePending TextToWrite: "
+            "$'''%ResultName%,%RowId%,\"%ShareSrc%\",\"%ShareDir%\",%RecStamp%''' "
+            "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8"]
+    return ([f"{ind}# 共有フォルダへコピーする（置けなくても件は成功のまま、理由と一覧に残す）",
+             f"{ind}SET ShareSrc TO {src}"]
             + _robin_share_find(ind)
             + [f"{ind}IF ShareFound THEN",
-             f"{i2}SET ShareErr TO False",
-             f"{i2}File.Copy Files: {files} Destination: ShareDir IfFileExists: File.IfExists.Overwrite "
-             "CopiedFiles=> ShareCopied"]
+               f"{i2}SET ShareErr TO False",
+               f"{i2}File.Copy Files: {files} Destination: ShareDir IfFileExists: File.IfExists.Overwrite "
+               "CopiedFiles=> ShareCopied"]
             + _robin_on_error(i2, "ShareErr")
             + [f"{i2}IF ShareErr THEN",
-               f"{i3}SET ShareWarn TO " + _robin_str("共有フォルダに置けませんでした（コピーに失敗）：%ShareDir%"),
-               f"{i3}SET {cap} TO {_robin_str(SHARE_WARN_BAD)}",
-               f"{i2}ELSE",
+               f"{i3}SET ShareWarn TO " + _robin_str(SHARE_WARN_COPY + "%ShareDir%"),
+               f"{i3}SET {cap} TO {_robin_str(SHARE_WARN_BAD)}"]
+            + [p.format(i=i3) for p in pend]
+            + [f"{i2}ELSE",
                f"{i3}IF ShareWarn = {_robin_str('')} THEN",
                f"{i4}SET {cap} TO " + _robin_str('"%ShareDir%"'),
                f"{i3}END",
                f"{i2}END",
                f"{ind}ELSE",
-               f"{i2}SET ShareWarn TO " + _robin_str("共有フォルダに置けませんでした（フォルダが見つかりません）：%ShareDir%"),
-               f"{i2}SET {cap} TO {_robin_str(SHARE_WARN_BAD)}",
-               f"{ind}END"])
+               f"{i2}SET ShareWarn TO " + _robin_str(SHARE_WARN_NOTFOUND + "%ShareDir%"),
+               f"{i2}SET {cap} TO {_robin_str(SHARE_WARN_BAD)}"]
+            + [p.format(i=i2) for p in pend]
+            + [f"{ind}END"])
+
+
+def _robin_share_pending_head(ind: str) -> list:
+    """まだ置けていないファイルの一覧を、列名の行だけにして作り直す（流し始めに 1 回）。"""
+    return [f"{ind}# まだ置けていないファイルの一覧を作り直す（前に流したときの残りは消える）",
+            f"{ind}File.WriteText File: SharePending TextToWrite: {_robin_str(SHARE_PENDING_HEAD)} "
+            "AppendNewLine: True IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8"]
+
+
+def _robin_log(text: str, ind: str) -> str:
+    return (f"{ind}File.WriteText File: LogFile TextToWrite: {_robin_str(text)} "
+            "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
+
+
+def _robin_result_fix(ind: str) -> list:
+    """置き直せた件の、結果 CSV の行を直す（理由の「置けませんでした」を消し、共有フォルダの列を置いた場所に）。
+
+    PRes（結果ファイルの名前）・PId（ID）・ShareDir（置いた場所）の行を書き換える。
+    結果 CSV を Excel で開いていると書けないので、そのときはログに残して先へ進む。"""
+    i2, i3, i4, i5 = ind + "    ", ind + "        ", ind + "            ", ind + "                "
+    rep = ("{i}Text.Replace.ReplaceText Text: ResLn TextToFind: {find} IgnoreCase: False "
+           "ReplaceWith: {to} ActivateEscapeSequences: False "
+           "ComparisonType: Text.TextComparisonType.Ordinal Result=> ResLn")
+    E = "$'''%''%'''"
+    out = [f"{ind}SET ResPath TO $'''%BaseDir%\\\\%PRes%'''",
+           f"{ind}SET ResHas TO False",
+           f"{ind}IF (File.IfFile.Exists File: ResPath) THEN",
+           f"{i2}SET ResHas TO True",
+           f"{ind}END",
+           f"{ind}IF ResHas THEN",
+           f"{i2}SET ResErr TO False",
+           f"{i2}File.ReadTextFromFile.ReadTextAsList File: ResPath "
+           "Encoding: File.TextFileEncoding.UTF8 Contents=> ResLines"]
+    out += _robin_on_error(i2, "ResErr")
+    out += [f"{i2}IF ResErr = False THEN",
+            f"{i3}SET ResFirst TO True",
+            f"{i3}LOOP FOREACH ResLine IN ResLines",
+            f"{i4}SET ResLn TO ResLine",
+            f"{i4}# この件の行（「ID,」で始まる行）だけを直す",
+            f"{i4}SET ResHead TO $'''<<%ResLn%'''",
+            f"{i4}Text.Replace.ReplaceText Text: ResHead TextToFind: $'''<<%PId%,''' IgnoreCase: False "
+            f"ReplaceWith: {E} ActivateEscapeSequences: False "
+            "ComparisonType: Text.TextComparisonType.Ordinal Result=> ResHeadRep",
+            f"{i4}IF ResHeadRep <> ResHead THEN",
+            rep.format(i=i5, find=_robin_str(SHARE_WARN_NOTFOUND + "%ShareDir%"), to=E),
+            rep.format(i=i5, find=_robin_str(SHARE_WARN_COPY + "%ShareDir%"), to=E),
+            rep.format(i=i5, find=_robin_str(',"' + SHARE_WARN_BAD + '"'), to=_robin_str(',"%ShareDir%"')),
+            rep.format(i=i5, find=_robin_str("," + SHARE_WARN_BAD), to=_robin_str(',"%ShareDir%"')),
+            f"{i4}END",
+            f"{i4}IF ResLn <> {_robin_str('')} THEN",
+            f"{i5}SET ResWErr TO False",
+            f"{i5}IF ResFirst THEN",
+            f"{i5}    File.WriteText File: ResPath TextToWrite: ResLn AppendNewLine: True "
+            "IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8"]
+    out += _robin_on_error(i5 + "    ", "ResWErr")
+    out += [f"{i5}    SET ResFirst TO False",
+            f"{i5}ELSE",
+            f"{i5}    File.WriteText File: ResPath TextToWrite: ResLn AppendNewLine: True "
+            "IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8"]
+    out += _robin_on_error(i5 + "    ", "ResWErr")
+    out += [f"{i5}END",
+            f"{i5}IF ResWErr THEN",
+            f"{i5}    SET ResFixErr TO True",
+            f"{i5}END",
+            f"{i4}END",
+            f"{i3}END",
+            f"{i2}END",
+            f"{ind}END"]
+    return out
+
+
+def _robin_share_redo(ind: str) -> list:
+    """流し終わりに、まだ置けていないファイルの一覧を、もう一度共有フォルダへ置く。
+
+    流しているあいだに Box Drive が追いつくことが多いので、最後にまとめて試し直す。置けたものは一覧から消し、
+    その件のファイルが全部置けたら、結果 CSV の行も直す。コピー元が無くなっていたら一覧から外す。
+    結果: PendDone（置けた）・PendLeft（まだ置けない）・PendGone（コピー元が無く外した）。"""
+    i2, i3, i4, i5, i6 = (ind + "    ", ind + "        ", ind + "            ",
+                          ind + "                ", ind + "                    ")
+    keyed = ("{i}Text.Replace.ReplaceText Text: {var} TextToFind: PKey IgnoreCase: False "
+             "ReplaceWith: $'''%''%''' ActivateEscapeSequences: False "
+             "ComparisonType: Text.TextComparisonType.Ordinal Result=> {res}")
+    out = [f"{ind}SET PendDone TO 0",
+           f"{ind}SET PendLeft TO 0",
+           f"{ind}SET PendGone TO 0",
+           f"{ind}SET ResFixErr TO False",
+           f"{ind}SET PendHas TO False",
+           f"{ind}IF (File.IfFile.Exists File: SharePending) THEN",
+           f"{i2}SET PendHas TO True",
+           f"{ind}END",
+           f"{ind}IF PendHas THEN",
+            f"{i2}SET PendErr TO False",
+            f"{i2}File.ReadFromCSVFile.ReadCSV CSVFile: SharePending "
+            "Encoding: File.CSVEncoding.UTF8 TrimFields: True FirstLineContainsColumnNames: True "
+            "ColumnsSeparator: File.CSVColumnsSeparator.Comma CSVTable=> PendRows"]
+    out += _robin_on_error(i2, "PendErr")
+    out += [f"{i2}IF PendErr THEN",
+            _robin_log("まだ置けていないファイルの一覧（%SharePending%）を読めませんでした", i3),
+            f"{i2}ELSE",
+            f"{i3}SET PendOkKeys TO {_robin_str(',')}",
+            f"{i3}SET PendLeftKeys TO {_robin_str(',')}",
+            f"{i3}# 一覧は読み込んだので、まだ置けないものだけを書き直す",
+            f"{i3}File.WriteText File: SharePending TextToWrite: {_robin_str(SHARE_PENDING_HEAD)} "
+            "AppendNewLine: True IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8",
+            f"{i3}LOOP FOREACH PendRow IN PendRows",
+            f"{i4}SET PRes TO PendRow['結果ファイル']",
+            f"{i4}SET PId TO PendRow['ID']",
+            f"{i4}SET PSrc TO PendRow['コピー元']",
+            f"{i4}SET ShareDir TO PendRow['置き場所']",
+            f"{i4}SET PStamp TO PendRow['記録日時']",
+            f"{i4}SET PKey TO $''',%PRes%|%PId%,'''",
+            f"{i4}SET PSrcOk TO False",
+            f"{i4}IF (File.IfFile.Exists File: PSrc) THEN",
+            f"{i5}SET PSrcOk TO True",
+            f"{i4}END",
+            f"{i4}IF PSrcOk = False THEN",
+            f"{i5}SET PendGone TO PendGone + 1",
+            _robin_log("コピー元が無いので、置き直しの一覧から外しました：%PSrc%", i5),
+            f"{i4}ELSE"]
+    out += _robin_share_find(i5)
+    out += [f"{i5}SET PendOk TO False",
+            f"{i5}IF ShareFound THEN",
+            f"{i6}SET ShareErr TO False",
+            f"{i6}File.Copy Files: PSrc Destination: ShareDir IfFileExists: File.IfExists.Overwrite "
+            "CopiedFiles=> ShareCopied"]
+    out += _robin_on_error(i6, "ShareErr")
+    out += [f"{i6}IF ShareErr = False THEN",
+            f"{i6}    SET PendOk TO True",
+            f"{i6}END",
+            f"{i5}END",
+            f"{i5}IF PendOk THEN",
+            f"{i6}SET PendDone TO PendDone + 1",
+            f"{i6}SET PendOkKeys TO $'''%PendOkKeys%%PRes%|%PId%,'''",
+            _robin_log("共有フォルダに置き直しました：%PSrc% → %ShareDir%", i6),
+            f"{i5}ELSE",
+            f"{i6}SET PendLeft TO PendLeft + 1",
+            f"{i6}SET PendLeftKeys TO $'''%PendLeftKeys%%PRes%|%PId%,'''",
+            f"{i6}File.WriteText File: SharePending TextToWrite: "
+            "$'''%PRes%,%PId%,\"%PSrc%\",\"%ShareDir%\",%PStamp%''' "
+            "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8",
+            f"{i5}END",
+            f"{i4}END",
+            f"{i3}END",
+            f"{i3}# 置き直せた件の結果 CSV を直す（その件のファイルが全部置けたときだけ。1 件 1 回）",
+            f"{i3}LOOP FOREACH PendRow IN PendRows",
+            f"{i4}SET PRes TO PendRow['結果ファイル']",
+            f"{i4}SET PId TO PendRow['ID']",
+            f"{i4}SET ShareDir TO PendRow['置き場所']",
+            f"{i4}SET PKey TO $''',%PRes%|%PId%,'''",
+            keyed.format(i=i4, var="PendOkKeys", res="POkRep"),
+            keyed.format(i=i4, var="PendLeftKeys", res="PLeftRep"),
+            f"{i4}IF POkRep <> PendOkKeys AND PLeftRep = PendLeftKeys THEN"]
+    out += _robin_result_fix(i5)
+    out += [f"{i5}# 同じ件をもう一度直さないように、済んだ印を付ける",
+            f"{i5}SET PendLeftKeys TO $'''%PendLeftKeys%%PRes%|%PId%,'''",
+            f"{i4}END",
+            f"{i3}END",
+            f"{i3}IF ResFixErr THEN",
+            _robin_log("結果 CSV を直せませんでした（Excel で開いていませんか）。共有フォルダには置けています", i4),
+            f"{i3}END",
+            _robin_log("共有フォルダの置き直し：置けた %PendDone% 件 / まだ置けない %PendLeft% 件 / "
+                       "コピー元が無く外した %PendGone% 件", i3),
+            f"{i2}END",
+            f"{ind}END"]
+    return out
 
 
 def _json_path(base: str) -> str:
@@ -1634,10 +1848,10 @@ def _robin_download(cands: list, name: str, indent: str, step_no: int,
         # 確かめで外れた（_NG を付けた）ファイルは共有フォルダに置かない
         if check:
             A(f"{indent}            IF ChkErr = {_robin_str('')} THEN")
-            L.extend(_robin_share_copy("DlRenamed", indent + "                "))
+            L.extend(_robin_share_copy("DlRenamed", "DlRenamed[0].FullName", indent + "                "))
             A(f"{indent}            END")
         else:
-            L.extend(_robin_share_copy("DlRenamed", indent + "            "))
+            L.extend(_robin_share_copy("DlRenamed", "DlRenamed[0].FullName", indent + "            "))
     A(f"{indent}        END")
     A(f"{indent}    END")
     A(f"{indent}    IF DlAfter.Count = DlCountBefore THEN")
@@ -2136,6 +2350,10 @@ def parse_robin(text: str):
                                  for ln in lines)
         opts["shareDownloads"] = any(ln.startswith("File.Copy Files: DlRenamed Destination: ShareDir")
                                      for ln in lines)
+        if sets.get("ShareWaitSec", "").isdigit() and int(sets["ShareWaitSec"]) != SHARE_WAIT_DEFAULT:
+            opts["shareWait"] = int(sets["ShareWaitSec"])
+        if sets.get("ShareTries", "").isdigit() and int(sets["ShareTries"]) != SHARE_TRIES_DEFAULT:
+            opts["shareTries"] = int(sets["ShareTries"])
     _df = _robin_unstr(sets.get("DetailsFile", ""))
     # 前のフローの結果を明細にする（以前の Robin は pad_result.csv を読むことで見分ける）
     _from_res = "SET FromResult TO True" in lines or _df.endswith("\\pad_result.csv")
@@ -3261,6 +3479,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         A("# @列名@ はその件の明細の値になる。フォルダは作らない（無ければ「置けませんでした」と残す）")
         A(f"SET ShareRoot TO {_robin_str(share_root or '')}")
         A(f"SET ShareFmt TO {_robin_str(shot_fmt(share['folder']))}")
+        L.extend(_robin_share_vars(share["wait"], share["tries"], own_res))
     A("")
     A("# --- ドライバーの入手方法 ---")
     A("# AutoDriver = True なら、入っているブラウザーに合わせて自動で取ってくる。")
@@ -3319,6 +3538,9 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A("")
     if share:
         L.extend(_robin_share_start(""))
+        A("IF Halt = False THEN")
+        L.extend(_robin_share_pending_head("    "))
+        A("END")
         A("")
     L.extend(_robin_retry_ask(id_col, caps, own_res))
     A("")
@@ -3945,7 +4167,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
             A(f"{inner}# 逆にスクロールしないと見えない範囲は写らない点に注意。")
             L.extend(_robin_shot(inner, "ShotPath"))
             if share and share["shots"]:
-                L.extend(_robin_share_copy("ShotPath", inner))
+                L.extend(_robin_share_copy("ShotPath", "ShotPath", inner))
             A("")
             continue
         if t == "scrollFind":
@@ -4046,7 +4268,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     if result_xlsx is None:
         result_xlsx = bool(((batch or {}).get("options") or {}).get("resultXlsx"))
     make_xls = bool(xlsx and result_xlsx)
-    if make_xls:
+    # 共有フォルダに置き直すと結果 CSV の行が直るので、見る用の Excel はそのあとに作る
+    if make_xls and not share:
         L.extend(_robin_result_xlsx(6 + len(caps) + len(carry)))
     A("# ================= 後片付け =================")
     A("# セッションを張れなかったときは QuitUrl が無いので投げない。")
@@ -4054,11 +4277,26 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A(_web("QuitUrl", "Delete", None, "QuitResp", "QuitStatus"))
     A("END")
     A("System.TerminateProcess.TerminateProcessByName ProcessName: DriverProc")
+    if share:
+        A("")
+        A("# ================= 共有フォルダに置けなかったものを、もう一度置く =================")
+        A("# 流しているあいだに Box Drive が追いつくことが多いので、ブラウザーを閉じたあとにまとめて試し直す")
+        A("SET PendLeft TO 0")
+        A("IF Halt = False THEN")
+        L.extend(_robin_share_redo("    "))
+        A("END")
+        if make_xls:
+            L.extend(_robin_result_xlsx(6 + len(caps) + len(carry)))
+        A("")
     A("# 件数。再実行のときは、前回の成功のまま残した件数も出す")
     A(f"SET DoneMsg TO {_robin_str('成功 %OkCount% / 失敗 %NgCount% / スキップ %SkipCount%')}")
     A("IF RetryMode THEN")
     A(f"    SET DoneMsg TO {_robin_str('%DoneMsg% / 前回の成功のまま %KeptCount%')}")
     A("END")
+    if share:
+        A("IF PendLeft > 0 THEN")
+        A(f"    SET DoneMsg TO {_robin_str('%DoneMsg% / 共有フォルダにまだ置けていない %PendLeft% 件（%SharePending%）')}")
+        A("END")
     A("IF Halt = False THEN")
     A("    Display.ShowMessageDialog.ShowMessage Title: $'''完了''' "
       "Message: $'''%DoneMsg%"

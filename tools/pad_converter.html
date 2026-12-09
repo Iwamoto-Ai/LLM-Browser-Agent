@@ -213,6 +213,11 @@
   <div><label for="shareShots">共有フォルダに置くもの</label>
     <label class="inline"><input type="checkbox" id="shareShots" checked> エビデンス</label>
     <label class="inline"><input type="checkbox" id="shareDownloads"> ダウンロードしたファイル</label></div>
+  <div><label for="shareWait">共有フォルダが見つからないとき</label>
+    <input type="number" id="shareWait" value="10" min="1" max="60" step="1"> 秒待って確かめ直す（最大
+    <input type="number" id="shareTries" value="3" min="0" max="10" step="1"> 回）
+    <div class="hint">Box Drive は、その PC で開いたことのないフォルダを読み込むのに時間がかかる。それでも置けなかったものは、
+      流し終わり（ブラウザーを閉じたあと）にもう一度試す。残ったものは結果 CSV と「結果ファイル名_共有フォルダ未配置.csv」に残る</div></div>
   <div class="subhead">サイトの設定</div>
   <div class="hint">サイトに合わせる設定。既定は「画面が落ち着くまで待つ」だけオフで、ほかはオン。合わないサイトだけ変える。</div>
   <div><label for="stepWait">要素が見つかるまで待つ</label>
@@ -1440,7 +1445,20 @@ function shareOf(batch) {
   var shots = o.shareShots === undefined ? true : !!o.shareShots;
   var downloads = !!o.shareDownloads;
   if (!folder || !(shots || downloads)) { return null; }
-  return { folder: folder, shots: shots, downloads: downloads };
+  var w = shareWaitOf(batch);
+  return { folder: folder, shots: shots, downloads: downloads, wait: w.wait, tries: w.tries };
+}
+
+function clampIntOr(v, lo, hi, def) {
+  var t = String(v === undefined || v === null ? "" : v).trim();
+  if (!/^-?\d+$/.test(t)) { return def; }
+  return Math.min(Math.max(parseInt(t, 10), lo), hi);
+}
+
+// 共有フォルダが見つからないときの待ち方（share_wait_of と同じ）。既定は 10 秒を最大 3 回
+function shareWaitOf(batch) {
+  var o = (batch && batch.options) || {};
+  return { wait: clampIntOr(o.shareWait, 1, 60, 10), tries: clampIntOr(o.shareTries, 0, 10, 3) };
 }
 
 var SHARE_WHAT_SHOTS = "エビデンス";
@@ -1501,33 +1519,65 @@ function robinShareDir(fmt, cols, ind) {
              ind + "SET ShareWarn TO " + robinStr("")]);
 }
 
-var SHARE_FIND_TRIES = 5;
+var SHARE_WAIT_DEFAULT = 10;
+var SHARE_TRIES_DEFAULT = 3;
+var SHARE_PENDING_HEAD = "結果ファイル,ID,コピー元,置き場所,記録日時";
+var SHARE_WARN_NOTFOUND = "共有フォルダに置けませんでした（フォルダが見つかりません）：";
+var SHARE_WARN_COPY = "共有フォルダに置けませんでした（コピーに失敗）：";
+
+// まだ置けていないファイルの一覧の名前（share_pending_name と同じ）
+function sharePendingName(own) {
+  var stem = own.toLowerCase().slice(-4) === ".csv" ? own.slice(0, -4) : own;
+  return stem + "_共有フォルダ未配置.csv";
+}
+
+function robinShareVars(wait, tries, own) {
+  return ["# 共有フォルダが見つからないときは、ShareWaitSec 秒待って確かめ直す（最大 ShareTries 回）。",
+          "# Box Drive は、その PC で開いたことのないフォルダを読み込むのに時間がかかる。",
+          "# 変えるときは変換器の「共有フォルダが見つからないとき」で変換し直す",
+          "SET ShareWaitSec TO " + wait,
+          "SET ShareTries TO " + tries,
+          "# まだ置けていないファイルの一覧（このフローの分。流すたびに作り直す）。流し終わりにもう一度試し、",
+          "# それでも置けないものが残る（手で置くときの手がかり）",
+          "SET SharePending TO " + robinStr("%BaseDir%\\" + sharePendingName(own)),
+          "SET ResultName TO " + robinStr(own)];
+}
 
 // 共有フォルダ（ShareDir）があるかを確かめる（_robin_share_find と同じ）。Box Drive などは、開いたことの
-// ないフォルダをあとから読みに行くので、見つからないときは中を見に行き、少し待って確かめ直す
+// ないフォルダをあとから読みに行くので、見つからないときは中を見に行き、ShareWaitSec 秒待って確かめ直す
 function robinShareFind(ind) {
-  var i2 = ind + "    ", i3 = ind + "        ";
+  var i2 = ind + "    ", i3 = ind + "        ", i4 = ind + "            ", i5 = ind + "                ";
   return [ind + "SET ShareFound TO False",
           ind + "SET ShareTry TO 0",
-          ind + "LOOP WHILE ShareFound = False AND ShareTry < " + SHARE_FIND_TRIES,
+          ind + "LOOP WHILE ShareFound = False AND ShareTry <= ShareTries",
           i2 + "IF (Folder.IfFolderExists.Exists Path: ShareDir) THEN",
           i3 + "SET ShareFound TO True",
           i2 + "ELSE",
-          i3 + "# 開いたことのないフォルダは、中を見に行くと読み込まれる。少し待って確かめ直す",
-          i3 + "SET ShareListErr TO False",
-          i3 + folderGetSorted("ShareDir", "$" + Q_ + "*.*" + Q_, "ShareList")]
-    .concat(robinOnError(i3, "ShareListErr"))
-    .concat([i3 + "WAIT 2",
+          i3 + "IF ShareTry < ShareTries THEN",
+          i4 + "# 開いたことのないフォルダは、中を見に行くと読み込まれる。待って確かめ直す",
+          i4 + "SET ShareListErr TO False",
+          i4 + folderGetSorted("ShareDir", "$" + Q_ + "*.*" + Q_, "ShareList")]
+    .concat(robinOnError(i4, "ShareListErr"))
+    .concat([i4 + "LOOP ShareW FROM 1 TO ShareWaitSec STEP 1",
+             i5 + "WAIT 1",
+             i4 + "END",
+             i3 + "END",
              i3 + "SET ShareTry TO ShareTry + 1",
              i2 + "END",
              ind + "END"]);
 }
 
-function robinShareCopy(files, ind) {
+function robinShareCopy(files, src, ind) {
   var cap = GEN.shareCap;
   if (!cap) { return []; }
   var i2 = ind + "    ", i3 = ind + "        ", i4 = ind + "            ";
-  return [ind + "# 共有フォルダへコピーする（置けなくても件は成功のまま、理由に残す）"]
+  var pend = function (i) {
+    return i + "File.WriteText File: SharePending TextToWrite: " +
+      "$'''%ResultName%,%RowId%,\"%ShareSrc%\",\"%ShareDir%\",%RecStamp%''' " +
+      "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8";
+  };
+  return [ind + "# 共有フォルダへコピーする（置けなくても件は成功のまま、理由と一覧に残す）",
+          ind + "SET ShareSrc TO " + src]
     .concat(robinShareFind(ind))
     .concat([ind + "IF ShareFound THEN",
           i2 + "SET ShareErr TO False",
@@ -1535,17 +1585,180 @@ function robinShareCopy(files, ind) {
             "CopiedFiles=> ShareCopied"])
     .concat(robinOnError(i2, "ShareErr"))
     .concat([i2 + "IF ShareErr THEN",
-             i3 + "SET ShareWarn TO " + robinStr("共有フォルダに置けませんでした（コピーに失敗）：%ShareDir%"),
+             i3 + "SET ShareWarn TO " + robinStr(SHARE_WARN_COPY + "%ShareDir%"),
              i3 + "SET " + cap + " TO " + robinStr(SHARE_WARN_BAD),
+             pend(i3),
              i2 + "ELSE",
              i3 + "IF ShareWarn = " + robinStr("") + " THEN",
              i4 + "SET " + cap + " TO " + robinStr('"%ShareDir%"'),
              i3 + "END",
              i2 + "END",
              ind + "ELSE",
-             i2 + "SET ShareWarn TO " + robinStr("共有フォルダに置けませんでした（フォルダが見つかりません）：%ShareDir%"),
+             i2 + "SET ShareWarn TO " + robinStr(SHARE_WARN_NOTFOUND + "%ShareDir%"),
              i2 + "SET " + cap + " TO " + robinStr(SHARE_WARN_BAD),
+             pend(i2),
              ind + "END"]);
+}
+
+function robinSharePendingHead(ind) {
+  return [ind + "# まだ置けていないファイルの一覧を作り直す（前に流したときの残りは消える）",
+          ind + "File.WriteText File: SharePending TextToWrite: " + robinStr(SHARE_PENDING_HEAD) + " " +
+            "AppendNewLine: True IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8"];
+}
+
+function robinLog(text, ind) {
+  return ind + "File.WriteText File: LogFile TextToWrite: " + robinStr(text) + " " +
+    "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8";
+}
+
+// 置き直せた件の、結果 CSV の行を直す（_robin_result_fix と同じ）
+function robinResultFix(ind) {
+  var i2 = ind + "    ", i3 = ind + "        ", i4 = ind + "            ", i5 = ind + "                ";
+  var E = "$'''%''%'''";
+  var rep = function (i, find, to) {
+    return i + "Text.Replace.ReplaceText Text: ResLn TextToFind: " + find + " IgnoreCase: False " +
+      "ReplaceWith: " + to + " ActivateEscapeSequences: False " +
+      "ComparisonType: Text.TextComparisonType.Ordinal Result=> ResLn";
+  };
+  var out = [ind + "SET ResPath TO $'''%BaseDir%\\\\%PRes%'''",
+             ind + "SET ResHas TO False",
+             ind + "IF (File.IfFile.Exists File: ResPath) THEN",
+             i2 + "SET ResHas TO True",
+             ind + "END",
+             ind + "IF ResHas THEN",
+             i2 + "SET ResErr TO False",
+             i2 + "File.ReadTextFromFile.ReadTextAsList File: ResPath " +
+               "Encoding: File.TextFileEncoding.UTF8 Contents=> ResLines"];
+  out = out.concat(robinOnError(i2, "ResErr"));
+  out = out.concat([i2 + "IF ResErr = False THEN",
+                    i3 + "SET ResFirst TO True",
+                    i3 + "LOOP FOREACH ResLine IN ResLines",
+                    i4 + "SET ResLn TO ResLine",
+                    i4 + "# この件の行（「ID,」で始まる行）だけを直す",
+                    i4 + "SET ResHead TO $'''<<%ResLn%'''",
+                    i4 + "Text.Replace.ReplaceText Text: ResHead TextToFind: $'''<<%PId%,''' IgnoreCase: False " +
+                      "ReplaceWith: " + E + " ActivateEscapeSequences: False " +
+                      "ComparisonType: Text.TextComparisonType.Ordinal Result=> ResHeadRep",
+                    i4 + "IF ResHeadRep <> ResHead THEN",
+                    rep(i5, robinStr(SHARE_WARN_NOTFOUND + "%ShareDir%"), E),
+                    rep(i5, robinStr(SHARE_WARN_COPY + "%ShareDir%"), E),
+                    rep(i5, robinStr(',"' + SHARE_WARN_BAD + '"'), robinStr(',"%ShareDir%"')),
+                    rep(i5, robinStr("," + SHARE_WARN_BAD), robinStr(',"%ShareDir%"')),
+                    i4 + "END",
+                    i4 + "IF ResLn <> " + robinStr("") + " THEN",
+                    i5 + "SET ResWErr TO False",
+                    i5 + "IF ResFirst THEN",
+                    i5 + "    File.WriteText File: ResPath TextToWrite: ResLn AppendNewLine: True " +
+                      "IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8"]);
+  out = out.concat(robinOnError(i5 + "    ", "ResWErr"));
+  out = out.concat([i5 + "    SET ResFirst TO False",
+                    i5 + "ELSE",
+                    i5 + "    File.WriteText File: ResPath TextToWrite: ResLn AppendNewLine: True " +
+                      "IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8"]);
+  out = out.concat(robinOnError(i5 + "    ", "ResWErr"));
+  out = out.concat([i5 + "END",
+                    i5 + "IF ResWErr THEN",
+                    i5 + "    SET ResFixErr TO True",
+                    i5 + "END",
+                    i4 + "END",
+                    i3 + "END",
+                    i2 + "END",
+                    ind + "END"]);
+  return out;
+}
+
+// 流し終わりに、まだ置けていないファイルの一覧を、もう一度共有フォルダへ置く（_robin_share_redo と同じ）
+function robinShareRedo(ind) {
+  var i2 = ind + "    ", i3 = ind + "        ", i4 = ind + "            ",
+      i5 = ind + "                ", i6 = ind + "                    ";
+  var keyed = function (i, v, res) {
+    return i + "Text.Replace.ReplaceText Text: " + v + " TextToFind: PKey IgnoreCase: False " +
+      "ReplaceWith: $'''%''%''' ActivateEscapeSequences: False " +
+      "ComparisonType: Text.TextComparisonType.Ordinal Result=> " + res;
+  };
+  var out = [ind + "SET PendDone TO 0",
+             ind + "SET PendLeft TO 0",
+             ind + "SET PendGone TO 0",
+             ind + "SET ResFixErr TO False",
+             ind + "SET PendHas TO False",
+             ind + "IF (File.IfFile.Exists File: SharePending) THEN",
+             i2 + "SET PendHas TO True",
+             ind + "END",
+             ind + "IF PendHas THEN",
+             i2 + "SET PendErr TO False",
+             i2 + "File.ReadFromCSVFile.ReadCSV CSVFile: SharePending " +
+               "Encoding: File.CSVEncoding.UTF8 TrimFields: True FirstLineContainsColumnNames: True " +
+               "ColumnsSeparator: File.CSVColumnsSeparator.Comma CSVTable=> PendRows"];
+  out = out.concat(robinOnError(i2, "PendErr"));
+  out = out.concat([i2 + "IF PendErr THEN",
+                    robinLog("まだ置けていないファイルの一覧（%SharePending%）を読めませんでした", i3),
+                    i2 + "ELSE",
+                    i3 + "SET PendOkKeys TO " + robinStr(","),
+                    i3 + "SET PendLeftKeys TO " + robinStr(","),
+                    i3 + "# 一覧は読み込んだので、まだ置けないものだけを書き直す",
+                    i3 + "File.WriteText File: SharePending TextToWrite: " + robinStr(SHARE_PENDING_HEAD) + " " +
+                      "AppendNewLine: True IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8",
+                    i3 + "LOOP FOREACH PendRow IN PendRows",
+                    i4 + "SET PRes TO PendRow['結果ファイル']",
+                    i4 + "SET PId TO PendRow['ID']",
+                    i4 + "SET PSrc TO PendRow['コピー元']",
+                    i4 + "SET ShareDir TO PendRow['置き場所']",
+                    i4 + "SET PStamp TO PendRow['記録日時']",
+                    i4 + "SET PKey TO $''',%PRes%|%PId%,'''",
+                    i4 + "SET PSrcOk TO False",
+                    i4 + "IF (File.IfFile.Exists File: PSrc) THEN",
+                    i5 + "SET PSrcOk TO True",
+                    i4 + "END",
+                    i4 + "IF PSrcOk = False THEN",
+                    i5 + "SET PendGone TO PendGone + 1",
+                    robinLog("コピー元が無いので、置き直しの一覧から外しました：%PSrc%", i5),
+                    i4 + "ELSE"]);
+  out = out.concat(robinShareFind(i5));
+  out = out.concat([i5 + "SET PendOk TO False",
+                    i5 + "IF ShareFound THEN",
+                    i6 + "SET ShareErr TO False",
+                    i6 + "File.Copy Files: PSrc Destination: ShareDir IfFileExists: File.IfExists.Overwrite " +
+                      "CopiedFiles=> ShareCopied"]);
+  out = out.concat(robinOnError(i6, "ShareErr"));
+  out = out.concat([i6 + "IF ShareErr = False THEN",
+                    i6 + "    SET PendOk TO True",
+                    i6 + "END",
+                    i5 + "END",
+                    i5 + "IF PendOk THEN",
+                    i6 + "SET PendDone TO PendDone + 1",
+                    i6 + "SET PendOkKeys TO $'''%PendOkKeys%%PRes%|%PId%,'''",
+                    robinLog("共有フォルダに置き直しました：%PSrc% → %ShareDir%", i6),
+                    i5 + "ELSE",
+                    i6 + "SET PendLeft TO PendLeft + 1",
+                    i6 + "SET PendLeftKeys TO $'''%PendLeftKeys%%PRes%|%PId%,'''",
+                    i6 + "File.WriteText File: SharePending TextToWrite: " +
+                      "$'''%PRes%,%PId%,\"%PSrc%\",\"%ShareDir%\",%PStamp%''' " +
+                      "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8",
+                    i5 + "END",
+                    i4 + "END",
+                    i3 + "END",
+                    i3 + "# 置き直せた件の結果 CSV を直す（その件のファイルが全部置けたときだけ。1 件 1 回）",
+                    i3 + "LOOP FOREACH PendRow IN PendRows",
+                    i4 + "SET PRes TO PendRow['結果ファイル']",
+                    i4 + "SET PId TO PendRow['ID']",
+                    i4 + "SET ShareDir TO PendRow['置き場所']",
+                    i4 + "SET PKey TO $''',%PRes%|%PId%,'''",
+                    keyed(i4, "PendOkKeys", "POkRep"),
+                    keyed(i4, "PendLeftKeys", "PLeftRep"),
+                    i4 + "IF POkRep <> PendOkKeys AND PLeftRep = PendLeftKeys THEN"]);
+  out = out.concat(robinResultFix(i5));
+  out = out.concat([i5 + "# 同じ件をもう一度直さないように、済んだ印を付ける",
+                    i5 + "SET PendLeftKeys TO $'''%PendLeftKeys%%PRes%|%PId%,'''",
+                    i4 + "END",
+                    i3 + "END",
+                    i3 + "IF ResFixErr THEN",
+                    robinLog("結果 CSV を直せませんでした（Excel で開いていませんか）。共有フォルダには置けています", i4),
+                    i3 + "END",
+                    robinLog("共有フォルダの置き直し：置けた %PendDone% 件 / まだ置けない %PendLeft% 件 / " +
+                             "コピー元が無く外した %PendGone% 件", i3),
+                    i2 + "END",
+                    ind + "END"]);
+  return out;
 }
 
 function robinDownload(cands, name, indent, stepNo, cols, timeout, saveLink, check, share, ev) {
@@ -1613,10 +1826,10 @@ function robinDownload(cands, name, indent, stepNo, cols, timeout, saveLink, che
     // 確かめで外れた（_NG を付けた）ファイルは共有フォルダに置かない
     if (check) {
       A(indent + "            IF ChkErr = " + robinStr("") + " THEN");
-      L = L.concat(robinShareCopy("DlRenamed", indent + "                "));
+      L = L.concat(robinShareCopy("DlRenamed", "DlRenamed[0].FullName", indent + "                "));
       A(indent + "            END");
     } else {
-      L = L.concat(robinShareCopy("DlRenamed", indent + "            "));
+      L = L.concat(robinShareCopy("DlRenamed", "DlRenamed[0].FullName", indent + "            "));
     }
   }
   A(indent + "        END");
@@ -2109,7 +2322,7 @@ var BATCH_OPTION_KEYS = ["idCol", "browser", "shotName", "detailsName", "downloa
                          "detailsFromResult", "stepWait", "preferClickable",
                          "blurAfterFill", "waitIdle", "shotFromKeys", "autoColumns", "resultXlsx",
                          "shareFolder", "shareShots", "shareDownloads",
-                         "resultName", "sourceResult", "carryCols"];
+                         "resultName", "sourceResult", "carryCols", "shareWait", "shareTries"];
 
 // バッチ定義から設定を読む。無ければ空。
 function batchOptions(batch) {
@@ -2821,6 +3034,12 @@ function parseRobin(text) {
     opts.shareFolder = sf;
     opts.shareShots = lines.some(function (l) { return startsWith(l, "File.Copy Files: ShotPath Destination: ShareDir"); });
     opts.shareDownloads = lines.some(function (l) { return startsWith(l, "File.Copy Files: DlRenamed Destination: ShareDir"); });
+    if (isDigits(get("ShareWaitSec")) && parseInt(get("ShareWaitSec"), 10) !== SHARE_WAIT_DEFAULT) {
+      opts.shareWait = parseInt(get("ShareWaitSec"), 10);
+    }
+    if (isDigits(get("ShareTries")) && parseInt(get("ShareTries"), 10) !== SHARE_TRIES_DEFAULT) {
+      opts.shareTries = parseInt(get("ShareTries"), 10);
+    }
   }
   var df = robinUnstr(get("DetailsFile"));
   // 前のフローの結果を明細にする（以前の Robin は pad_result.csv を読むことで見分ける）
@@ -3967,6 +4186,7 @@ function buildRobin(batch, opt) {
     A("# @列名@ はその件の明細の値になる。フォルダは作らない（無ければ「置けませんでした」と残す）");
     A("SET ShareRoot TO " + robinStr(shareRoot));
     A("SET ShareFmt TO " + robinStr(shotFmt(share.folder)));
+    L = L.concat(robinShareVars(share.wait, share.tries, rf.own));
   }
   A("");
   A("# --- ドライバーの入手方法 ---");
@@ -4024,6 +4244,9 @@ function buildRobin(batch, opt) {
   A("");
   if (share) {
     L = L.concat(robinShareStart(""));
+    A("IF Halt = False THEN");
+    L = L.concat(robinSharePendingHead("    "));
+    A("END");
     A("");
   }
   L = L.concat(robinRetryAsk(idCol, caps, rf.own));
@@ -4622,7 +4845,7 @@ function buildRobin(batch, opt) {
       A(inner + "# デスクトップや他ウィンドウは写らず、フォーカスにも依存しない。");
       A(inner + "# 逆にスクロールしないと見えない範囲は写らない点に注意。");
       L = L.concat(robinShot(inner, "ShotPath"));
-      if (share && share.shots) { L = L.concat(robinShareCopy("ShotPath", inner)); }
+      if (share && share.shots) { L = L.concat(robinShareCopy("ShotPath", "ShotPath", inner)); }
       A("");
       continue;
     }
@@ -4722,18 +4945,35 @@ function buildRobin(batch, opt) {
   // 結果を見る用の Excel は、明細が Excel で、フローの設定で選んだときだけ作る（既定は作らない）
   var resultXlsx = opt.resultXlsx === undefined ? !!(batch.options && batch.options.resultXlsx) : !!opt.resultXlsx;
   var makeXls = !!(xlsx && resultXlsx);
-  if (makeXls) { L = L.concat(robinResultXlsx(6 + caps.length + carry.length)); }
+  // 共有フォルダに置き直すと結果 CSV の行が直るので、見る用の Excel はそのあとに作る
+  if (makeXls && !share) { L = L.concat(robinResultXlsx(6 + caps.length + carry.length)); }
   A("# ================= 後片付け =================");
   A("# セッションを張れなかったときは QuitUrl が無いので投げない。");
   A("IF SessionOk THEN");
   A(web("QuitUrl", "Delete", null, "QuitResp", "QuitStatus"));
   A("END");
   A("System.TerminateProcess.TerminateProcessByName ProcessName: DriverProc");
+  if (share) {
+    A("");
+    A("# ================= 共有フォルダに置けなかったものを、もう一度置く =================");
+    A("# 流しているあいだに Box Drive が追いつくことが多いので、ブラウザーを閉じたあとにまとめて試し直す");
+    A("SET PendLeft TO 0");
+    A("IF Halt = False THEN");
+    L = L.concat(robinShareRedo("    "));
+    A("END");
+    if (makeXls) { L = L.concat(robinResultXlsx(6 + caps.length + carry.length)); }
+    A("");
+  }
   A("# 件数。再実行のときは、前回の成功のまま残した件数も出す");
   A("SET DoneMsg TO " + robinStr("成功 %OkCount% / 失敗 %NgCount% / スキップ %SkipCount%"));
   A("IF RetryMode THEN");
   A("    SET DoneMsg TO " + robinStr("%DoneMsg% / 前回の成功のまま %KeptCount%"));
   A("END");
+  if (share) {
+    A("IF PendLeft > 0 THEN");
+    A("    SET DoneMsg TO " + robinStr("%DoneMsg% / 共有フォルダにまだ置けていない %PendLeft% 件（%SharePending%）"));
+    A("END");
+  }
   A("IF Halt = False THEN");
   A("    Display.ShowMessageDialog.ShowMessage Title: $'''完了''' " +
     "Message: $'''%DoneMsg%（上限 %MaxItems% 件）  結果CSV: %ResultFile%" +
@@ -5083,6 +5323,8 @@ root.PadConvert = {
     $("shareShots").checked = o.shareShots === undefined ? true : !!o.shareShots;
     $("shareDownloads").checked = !!o.shareDownloads;
     $("shareFolderWarn").hidden = true;
+    $("shareWait").value = o.shareWait !== undefined ? o.shareWait : 10;
+    $("shareTries").value = o.shareTries !== undefined ? o.shareTries : 3;
     // 結果 CSV の名前・読む結果・引き継ぐ列も読み込んだフローのもの（入っていなければ既定）
     $("resultName").value = o.resultName || "";
     $("sourceResult").value = o.sourceResult || "";
@@ -5109,6 +5351,12 @@ root.PadConvert = {
     return Object.keys(o).length;
   }
 
+  function notDefault(v, def) {
+    var t = String(v).trim();
+    if (!/^\d+$/.test(t) || parseInt(t, 10) === def) { return ""; }
+    return parseInt(t, 10);
+  }
+
   // いま画面で選んでいる、業務に紐づく設定
   function currentBatchOptions() {
     return {
@@ -5132,7 +5380,10 @@ root.PadConvert = {
       shareDownloads: $("shareDownloads").checked,
       resultName: PadConvert.baseRel($("resultName").value),
       sourceResult: PadConvert.baseRel($("sourceResult").value),
-      carryCols: $("carryCols").value.trim()
+      carryCols: $("carryCols").value.trim(),
+      // 既定（10 秒・3 回）のときはバッチ定義に入れない
+      shareWait: notDefault($("shareWait").value, 10),
+      shareTries: notDefault($("shareTries").value, 3)
     };
   }
 
@@ -5831,6 +6082,7 @@ root.PadConvert = {
     $("shareFolder").value = ""; $("shareShots").checked = true; $("shareDownloads").checked = false;
     $("shareFolderWarn").hidden = true;
     $("resultName").value = ""; $("sourceResult").value = ""; $("carryCols").value = "";
+    $("shareWait").value = 10; $("shareTries").value = 3;
     $("resultNameWarn").hidden = true; $("sourceResultWarn").hidden = true;
     show("ok", "最初からやり直せます。PAD 実行 PC の設定はそのまま残してあります。");
   });
