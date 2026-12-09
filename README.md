@@ -748,6 +748,7 @@ python pad_webdriver_ref.py --batch recordings/edi2_practice_batch.json `
 
 エビデンスやダウンロードしたファイルは、**Box Drive・OneDrive・ファイルサーバーなどの共有フォルダ**にもコピーできる
 （例 `~\Box\SalesforceV3\商談\{{商談名}}\10.受注申請`）。置けなくても件は成功のまま理由に残す。
+フォルダが見つからないときは待って確かめ直し（既定 10 秒×3 回）、置けなかったものは流し終わりにもう一度試す。
 詳しくは [docs/PAD_WebDriver.md](docs/PAD_WebDriver.md) の「共有フォルダ（Box Drive・OneDrive など）にも置く」。
 変換すると、結果 CSV の名前と共有フォルダの設定（置くフォルダ・置くもの）を表示するので、入れ忘れにその場で気づける。
 

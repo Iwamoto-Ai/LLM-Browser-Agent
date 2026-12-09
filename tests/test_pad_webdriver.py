@@ -1842,6 +1842,43 @@ def test_shot_name_with_columns(tmp_path):
     assert "Text.Replace.ReplaceText Text: ShotName" not in _robin_no_embed(b, tmp_path)
 
 
+def test_share_retry_at_end_of_run(tmp_path):
+    """共有フォルダに置けなかったファイルは一覧に書き、流し終わり（ブラウザーを閉じたあと）にもう一度試す。
+    置けたら一覧から消し、結果 CSV の「置けませんでした」を置いた場所に直す。待ち方はフローの設定で変えられる。"""
+    b = load_recording(_RICH)
+    b["options"].update({"shareFolder": "{{件名}}\\10.受注申請", "shareShots": True, "shareDownloads": True,
+                         "resultName": "pad_result_1_注文受諾", "shareWait": 5, "shareTries": 2})
+    out = pad.write_robin(b, r"C:\temp\d.csv", "番号", str(tmp_path / "s.robin.txt"), share_root="~\\Box")
+    txt = open(out, encoding="utf-8").read()
+    lines = [ln.strip() for ln in txt.split("\n")]
+    assert "SET ShareWaitSec TO 5" in lines and "SET ShareTries TO 2" in lines
+    assert "SET SharePending TO $'''%BaseDir%\\\\pad_result_1_注文受諾_共有フォルダ未配置.csv'''" in lines
+    # 流し始めに一覧を作り直す
+    head = lines.index("File.WriteText File: SharePending TextToWrite: $'''結果ファイル,ID,コピー元,置き場所,記録日時''' "
+                       "AppendNewLine: True IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8")
+    assert head < lines.index("LOOP FOREACH Row IN Rows")
+    # 置けなかったら一覧に書く（見つからない・コピーに失敗の両方）。コピー元はダウンロードなら名前を付け替えたファイル
+    pend = [ln for ln in lines if ln.startswith("File.WriteText File: SharePending TextToWrite: $'''%ResultName%,%RowId%,")]
+    copies = sum(ln.startswith("File.Copy Files: ") and "Destination: ShareDir" in ln for ln in lines)
+    assert len(pend) == 2 * (copies - 1)          # 流し終わりの置き直しのコピーを除く
+    assert "SET ShareSrc TO DlRenamed[0].FullName" in lines and "SET ShareSrc TO ShotPath" in lines
+    # 流し終わり: ブラウザーを閉じたあとに、一覧をもう一度試す
+    redo = lines.index("LOOP FOREACH PendRow IN PendRows")
+    assert redo > lines.index("System.TerminateProcess.TerminateProcessByName ProcessName: DriverProc")
+    assert "File.Copy Files: PSrc Destination: ShareDir IfFileExists: File.IfExists.Overwrite " \
+           "CopiedFiles=> ShareCopied" in lines
+    # 結果 CSV の行を直す（理由を消し、共有フォルダの列を置いた場所に）
+    assert any("TextToFind: $''',置けませんでした''' IgnoreCase: False ReplaceWith: $''',\"%ShareDir%\"'''" in ln
+               for ln in lines)
+    assert "SET DoneMsg TO $'''%DoneMsg% / 共有フォルダにまだ置けていない %PendLeft% 件（%SharePending%）'''" in lines
+    assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
+    # 読み解くと待ち方が戻る
+    got, _ = pad.parse_robin(txt.split("\n# ---------- 元のバッチ定義")[0])
+    assert (got["options"]["shareWait"], got["options"]["shareTries"]) == (5, 2)
+    # 共有フォルダを使わないフローには入らない
+    assert "SharePending" not in _robin_no_embed(load_recording(_RICH), tmp_path)
+
+
 def test_share_folder_copy(tmp_path):
     """共有フォルダ（Box Drive・OneDrive など）へのコピー。書き方は実機の Box Drive で確かめた
     （フォルダーが存在する場合・ファイルのコピー）。置けなくても件は成功のまま、理由と列に残す。"""
@@ -1871,10 +1908,14 @@ def test_share_folder_copy(tmp_path):
     assert len(copies) == len(dls)
     assert "IF ChkErr = $'''''' THEN" in lines[copies[0] - 25:copies[0]]
     # Box Drive などは開いたことのないフォルダをあとから読む。見つからなければ中を見に行き、待って確かめ直す
-    j = lines.index("LOOP WHILE ShareFound = False AND ShareTry < %d" % pad.SHARE_FIND_TRIES)
+    # （既定は 10 秒を最大 3 回。フローの設定で変えられる）
+    assert "SET ShareWaitSec TO 10" in lines and "SET ShareTries TO 3" in lines
+    j = lines.index("LOOP WHILE ShareFound = False AND ShareTry <= ShareTries")
     assert lines[j + 1] == "IF (Folder.IfFolderExists.Exists Path: ShareDir) THEN"
-    assert lines[j + 6].startswith("Folder.GetFiles Folder: ShareDir ") and lines[j + 7] == "ON ERROR"
-    assert "WAIT 2" in lines[j:j + 14] and lines[copies[0] - 2] == "IF ShareFound THEN"
+    assert lines[j + 4] == "IF ShareTry < ShareTries THEN"
+    assert lines[j + 7].startswith("Folder.GetFiles Folder: ShareDir ") and lines[j + 8] == "ON ERROR"
+    assert lines[j + 11] == "LOOP ShareW FROM 1 TO ShareWaitSec STEP 1" and lines[j + 12] == "WAIT 1"
+    assert lines[copies[0] - 2] == "IF ShareFound THEN"
     assert "File.Copy" not in "\n".join(lines[:k])            # 置き場所を確かめる前にはコピーしない
     assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
     # 読み解くと設定が戻る（置き場所は PC の設定なので戻さない）。作り直しても同じ
