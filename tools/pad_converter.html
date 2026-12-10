@@ -1208,15 +1208,45 @@ function robinRetryAsk(idCol, caps, resName) {
              "# 結果 CSV（" + resName + "）に「失敗」か「未実行」の行があれば、流し始めに聞く。",
              "#   ［はい］その件だけ流す（前回「成功」した件は、前回の記録をそのまま残す）",
              "#   ［いいえ］明細の最初から流す　［キャンセル］流さずにやめる",
-             "# 無ければ聞かずに最初から流す。前回の結果の列が今のフローと違うときも聞かない",
+             "# 無ければ聞かずに最初から流す。前回の結果の列が今のフローと違うときも聞かない。",
+             "# 前回 PAD ごと止まった（印が「実行中」のまま）ときも聞く。止まった件は、今回は流さずに「失敗」にする",
+             "# （EDI では済んでいることがあり、流すと二重に登録するおそれがあるため）",
              "SET PrevOkIds TO " + robinStr(","),
              "SET KeptCount TO 0",
-             "IF Halt = False THEN",
-             i1 + "IF (File.IfFile.Exists File: ResultFile) THEN",
+             "SET PrevCrash TO False",
+             "SET CrashId TO " + robinStr(""),
+             "SET PrevNote TO " + robinStr(""),
+             "IF (File.IfFile.Exists File: RunMark) THEN",
+             i1 + "SET MarkErr TO False",
+             i1 + "File.ReadTextFromFile.ReadTextAsList File: RunMark " +
+               "Encoding: File.TextFileEncoding.UTF8 Contents=> MarkLines"];
+  out = out.concat(robinOnError(i1, "MarkErr"));
+  out.push(i1 + "IF MarkErr = False THEN",
+           i2 + "IF MarkLines.Count > 0 THEN",
+           i3 + "SET MarkLn TO MarkLines[0]",
+           i3 + "Text.Replace.ReplaceText Text: MarkLn TextToFind: " + robinStr("実行中,") +
+             " IgnoreCase: False ReplaceWith: $" + Q + "%\'\'%" + Q + " ActivateEscapeSequences: False " +
+             "ComparisonType: Text.TextComparisonType.Ordinal Result=> CrashId",
+           i3 + "IF CrashId <> MarkLn THEN",
+           i4 + "SET PrevCrash TO True",
+           i4 + "IF CrashId = " + robinStr("") + " THEN",
+           i4 + "    SET PrevNote TO " + robinStr("前回は途中で止まりました（明細の 1 件目に入る前）。\n\n"),
+           i4 + "ELSE",
+           i4 + "    SET PrevNote TO " + robinStr("前回は途中で止まりました（止まった件：%CrashId%）。" +
+                                                "この件は EDI で済んでいるかを確かめてください" +
+                                                "（［はい］のときは流さずに「失敗」にします）。\n\n"),
+           i4 + "END",
+           robinLog("前回は途中で止まりました（止まった件：%CrashId%）", i4),
+           i3 + "END",
+           i2 + "END",
+           i1 + "END",
+           "END");
+  out.push("IF Halt = False THEN",
+           i1 + "IF (File.IfFile.Exists File: ResultFile) THEN",
              i2 + "SET PrevErr TO False",
              i2 + "SET PrevMiss TO False",
              i2 + "File.ReadTextFromFile.ReadTextAsList File: ResultFile " +
-               "Encoding: File.TextFileEncoding.UTF8 Contents=> PrevLines"];
+               "Encoding: File.TextFileEncoding.UTF8 Contents=> PrevLines");
   out = out.concat(robinOnError(i2, "PrevErr"));
   out.push(i2 + "IF PrevErr = False THEN",
            i3 + "IF PrevLines.Count = 0 THEN",
@@ -1246,6 +1276,7 @@ function robinRetryAsk(idCol, caps, resName) {
            i2 + "IF PrevErr = False AND PrevMiss = False THEN",
            i3 + "SET PrevNg TO 0",
            i3 + "SET PrevUndone TO 0",
+           i3 + "SET PrevOkN TO 0",
            i3 + "LOOP FOREACH PrevRow IN PrevRows",
            i4 + "SET PrevId TO PrevRow['" + idCol + "']",
            i4 + "SET PrevRes TO PrevRow['結果']",
@@ -1256,15 +1287,16 @@ function robinRetryAsk(idCol, caps, resName) {
            i4 + "    SET PrevUndone TO PrevUndone + 1",
            i4 + "END",
            i4 + "IF PrevRes = " + robinStr("成功") + " THEN",
+           i4 + "    SET PrevOkN TO PrevOkN + 1",
            i4 + "    SET PrevOkIds TO $" + Q + "%PrevOkIds%%PrevId%," + Q,
            i4 + "END",
            i3 + "END",
            i3 + "SET PrevTodo TO PrevNg + PrevUndone",
-           i3 + "IF PrevTodo > 0 THEN",
+           i3 + "IF PrevTodo > 0 OR PrevCrash THEN",
            i4 + "Display.ShowMessageDialog.ShowMessage Title: " + robinStr("前回の結果") + " Message: " +
-             robinStr("前回の結果（" + resName + "）に、失敗 %PrevNg% 件・未実行 %PrevUndone% 件があります。" +
-                      "その件だけ流し直しますか？\n\n" +
-                      "［はい］失敗・未実行の件だけ（成功した件は前回の記録を残す）\n" +
+             robinStr("%PrevNote%前回の結果（" + resName + "）：成功 %PrevOkN% 件・失敗 %PrevNg% 件・" +
+                      "未実行 %PrevUndone% 件。成功した件を残して、残りを流し直しますか？\n\n" +
+                      "［はい］残りだけ（成功した件は前回の記録を残す）\n" +
                       "［いいえ］明細の最初から\n" +
                       "［キャンセル］やめる") +
              " Icon: Display.Icon.Question Buttons: Display.Buttons.YesNoCancel " +
@@ -1272,7 +1304,7 @@ function robinRetryAsk(idCol, caps, resName) {
            i4 + "IF RetryAns = " + robinStr("Yes") + " THEN",
            i4 + "    SET RetryMode TO True",
            i4 + "    File.WriteText File: LogFile TextToWrite: " +
-             robinStr("再実行：前回の失敗 %PrevNg% 件・未実行 %PrevUndone% 件だけ流す") + logTail,
+             robinStr("再実行：前回の成功 %PrevOkN% 件を残して、残りを流す（失敗 %PrevNg% 件・未実行 %PrevUndone% 件）") + logTail,
            i4 + "END",
            i4 + "IF RetryAns = " + robinStr("Cancel") + " THEN",
            i4 + "    SET Halt TO True",
@@ -1281,17 +1313,32 @@ function robinRetryAsk(idCol, caps, resName) {
            i3 + "END",
            i2 + "END",
            i1 + "END",
+           "END",
+           "# 流し始めた印（PAD ごと止まったら、次に流したときに分かる）",
+           "IF Halt = False THEN",
+           i1 + "File.WriteText File: RunMark TextToWrite: " + robinStr("実行中,") + " " +
+             "AppendNewLine: True IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8",
            "END");
   return out;
 }
 
 // 再実行のとき、前回「成功」した件は流さずに、前回の記録をそのまま書く（_robin_retry_keep と同じ）
-function robinRetryKeep(idCol, caps, carryVals, ind) {
+function robinRetryKeep(idCol, caps, carryVals, ind, capBlank) {
   var i2 = ind + "    ", i3 = ind + "        ", i4 = ind + "            ";
   var Q = "\'\'\'";
   var vals = RETRY_FIXED.slice(1).concat(retryCapCols(idCol, caps));
   var out = [ind + "# 再実行では、前回「成功」した件は流さずに、前回の記録をそのまま残す",
              ind + "IF RetryMode THEN",
+             i2 + "# 前回この件の途中で PAD ごと止まった。EDI で済んでいることがあるので、流さずに「失敗」にする",
+             i2 + "IF PrevCrash AND RowId = CrashId THEN",
+             i3 + "SET NgCount TO NgCount + 1",
+             i3 + "File.WriteText File: ResultFile TextToWrite: $" + Q + "%RowId%,%RowKey%,失敗," +
+               "\"前回この件の途中で止まりました。EDI で済んでいるかを確かめてから流し直してください\",," +
+               (capBlank || "") + Q + " " +
+               "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8",
+             robinLog("%RowId% / %RowKey% 前回この件の途中で止まったので、流さずに失敗にしました", i3),
+             i3 + "NEXT LOOP",
+             i2 + "END",
              i2 + "Text.Replace.ReplaceText Text: PrevOkIds TextToFind: " + robinStr(",%RowId%,") +
                " IgnoreCase: False ReplaceWith: $" + Q + "%\'\'%" + Q + " ActivateEscapeSequences: False " +
                "ComparisonType: Text.TextComparisonType.Ordinal Result=> PrevOkRep",
@@ -1529,6 +1576,12 @@ var SHARE_TRIES_DEFAULT = 5;
 var SHARE_PENDING_HEAD = "結果ファイル,ID,コピー元,置き場所,記録日時";
 var SHARE_WARN_NOTFOUND = "共有フォルダに置けませんでした（フォルダが見つかりません）：";
 var SHARE_WARN_COPY = "共有フォルダに置けませんでした（コピーに失敗）：";
+
+// 流している最中の印のファイルの名前（run_mark_name と同じ）
+function runMarkName(own) {
+  var stem = own.toLowerCase().slice(-4) === ".csv" ? own.slice(0, -4) : own;
+  return stem + "_実行状況.txt";
+}
 
 // まだ置けていないファイルの一覧の名前（share_pending_name と同じ）
 function sharePendingName(own) {
@@ -1993,13 +2046,15 @@ function jsonPath(base) {
 }
 
 var WEB_FLAGS = "EncodeRequestBody: False FailOnErrorStatus: False";
+// PAD の「Web サービスを呼び出す」は既定で 30 秒しか待たない（WEB_TIMEOUT と同じ。実機の納入登録で止まった）
+var WEB_TIMEOUT = 120;
 
 function web(url, method, body, resp, status, indent) {
   indent = indent || "";
   var b = body ? "RequestBody: " + body + " " : "";
   return indent + "Web.InvokeWebService.InvokeWebService Url: " + url + " " +
          "Method: Web.Method." + method + " Accept: AppJson ContentType: AppJson " +
-         b + WEB_FLAGS + " Response=> " + resp + " StatusCode=> " + status;
+         b + "ConnectionTimeout: " + WEB_TIMEOUT + " " + WEB_FLAGS + " Response=> " + resp + " StatusCode=> " + status;
 }
 
 // エビデンスを 1 枚に撮る。
@@ -4229,6 +4284,8 @@ function buildRobin(batch, opt) {
   }
   A("# このフローの結果 CSV。フローごとに名前を分けると、別のフローを流しても上書きされない");
   A("SET ResultFile TO " + robinStr("%BaseDir%\\" + rf.own));
+  A("# 流している最中の印（1 件ごとに「実行中,ID」、終われば「完了」）。PAD ごと止まったとき、次に流すと分かる");
+  A("SET RunMark TO " + robinStr("%BaseDir%\\" + runMarkName(rf.own)));
   if (xlsx) {
     A("# 明細は Excel。「明細」シートの 1 行目を列名として読む");
     A("SET DetailsXlsx TO True");
@@ -4821,7 +4878,7 @@ function buildRobin(batch, opt) {
   A(inner + "SET RowError TO $''''''");
   caps.forEach(function (c, i) { A(inner + "SET Cap" + (i + 1) + " TO $''''''"); });
   A("");
-  L = L.concat(robinRetryKeep(idCol, caps, carryVals, inner));
+  L = L.concat(robinRetryKeep(idCol, caps, carryVals, inner, capBlank));
   A("");
   // 結果 CSV を明細にする場合も skip 列が無い。判定ごと出さない。
   // 「列が見つかりません」で止まり、原因が分かりにくいため。
@@ -4917,6 +4974,8 @@ function buildRobin(batch, opt) {
   A(inner + "File.WriteText File: LogFile " +
     "TextToWrite: $'''[%RecStamp%] %RowId% / %RowKey% 開始''' AppendNewLine: True " +
     "IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8");
+  A(inner + "File.WriteText File: RunMark TextToWrite: $'''実行中,%RowId%''' AppendNewLine: True " +
+    "IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8");
   A("");
 
   var m = 0;
@@ -5050,6 +5109,9 @@ function buildRobin(batch, opt) {
     if (makeXls) { L = L.concat(robinResultXlsx(6 + caps.length + carry.length)); }
     A("");
   }
+  A("# 最後まで来た印（PAD ごと止まらなかった）");
+  A("File.WriteText File: RunMark TextToWrite: $'''完了''' AppendNewLine: True " +
+    "IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8");
   A("# 件数。再実行のときは、前回の成功のまま残した件数も出す");
   A("SET DoneMsg TO " + robinStr("成功 %OkCount% / 失敗 %NgCount% / スキップ %SkipCount%"));
   A("IF RetryMode THEN");

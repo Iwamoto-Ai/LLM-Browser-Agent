@@ -206,7 +206,7 @@ return { ok: false, used: null };
 
 ```
 SET ActBody TO $'''{"script": "%JsAct%", "args": [["#btn-search", "aria/検索"], "click", ""]}'''
-Web.InvokeWebService.InvokeWebService Url: ExecUrl Method: Web.Method.Post Accept: AppJson ContentType: AppJson RequestBody: ActBody EncodeRequestBody: False FailOnErrorStatus: False Response=> ActResp StatusCode=> ActStatus
+Web.InvokeWebService.InvokeWebService Url: ExecUrl Method: Web.Method.Post Accept: AppJson ContentType: AppJson RequestBody: ActBody ConnectionTimeout: 120 EncodeRequestBody: False FailOnErrorStatus: False Response=> ActResp StatusCode=> ActStatus
 Variables.ConvertJsonToCustomObject Json: ActResp CustomObject=> ActObj
 IF ActObj['value']['ok'] <> True THEN
     SET RowError TO $'''ステップN（click #btn-search）で要素が見つかりません'''
@@ -345,7 +345,7 @@ END
 `GET /session/{id}/screenshot` は**ページの表示領域だけ**を Base64 の PNG で返す。
 
 ```
-Web.InvokeWebService.InvokeWebService Url: ShotUrl Method: Web.Method.Get Accept: AppJson ContentType: AppJson EncodeRequestBody: False FailOnErrorStatus: False Response=> ShotResp StatusCode=> ShotStatus
+Web.InvokeWebService.InvokeWebService Url: ShotUrl Method: Web.Method.Get Accept: AppJson ContentType: AppJson ConnectionTimeout: 120 EncodeRequestBody: False FailOnErrorStatus: False Response=> ShotResp StatusCode=> ShotStatus
 Variables.ConvertJsonToCustomObject Json: ShotResp CustomObject=> ShotObj
 SET ShotB64 TO ShotObj['value']
 File.ConvertFromBase64 Base64Text: ShotB64 File: ShotPath IfFileExists: File.IfExists.DoNothing
@@ -608,13 +608,20 @@ fail__<ID>__<業務キー>__yyyyMMdd_HHmmss.png
 **ここを外すと何ひとつ動かない。** 実機で確定した書式は次のとおり。
 
 ```
-Web.InvokeWebService.InvokeWebService Url: ExecUrl Method: Web.Method.Post Accept: AppJson ContentType: AppJson RequestBody: ActBody EncodeRequestBody: False FailOnErrorStatus: False Response=> ActResp StatusCode=> ActStatus
+Web.InvokeWebService.InvokeWebService Url: ExecUrl Method: Web.Method.Post Accept: AppJson ContentType: AppJson RequestBody: ActBody ConnectionTimeout: 120 EncodeRequestBody: False FailOnErrorStatus: False Response=> ActResp StatusCode=> ActStatus
 ```
 
 ### `EncodeRequestBody: False` が必須
 
 既定では本文が URL エンコードされて送信され、WebDriver は
 `invalid argument: missing command parameters` を返す。**この 1 語が最大の関門だった。**
+
+### `ConnectionTimeout: 120` を付ける
+
+「Web サービスを呼び出す」は既定で 30 秒しか待たない。ブラウザーは画面の読み込みが終わるまで返事をしないので、
+EDI の登録のあとなど、次の画面が出るまで 30 秒を超えると「要求は中止されました：操作はタイムアウトになりました」で
+**PAD ごと止まった**（実機の納入登録）。ボタンを押し直すと二重に登録するおそれがあるので、やり直しではなく
+待ち時間そのものを 120 秒に延ばす。書き方は PAD の画面（詳細 → 接続タイムアウト）で作ったものから取った。
 
 ### `Url:` であって `URL:` ではない
 

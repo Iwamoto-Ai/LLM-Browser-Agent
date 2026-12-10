@@ -1281,7 +1281,9 @@ def test_retry_dialog_asks_and_keeps_previous_success(tmp_path):
         # ループでは、前回成功した件は前回の記録を書いて次へ
         loop = lines.index("LOOP FOREACH Row IN Rows")
         keep = next(i for i in range(loop, len(lines)) if lines[i] == "IF RetryMode THEN")
-        assert "TextToFind: $''',%RowId%,'''" in lines[keep + 1]
+        # 前回この件の途中で止まったら、流さずに「失敗」にする（EDI で済んでいることがある）
+        assert lines[keep + 2] == "IF PrevCrash AND RowId = CrashId THEN"
+        keep = next(i for i in range(keep, len(lines)) if "TextToFind: $''',%RowId%,'''" in lines[i]) - 1
         rec = next(i for i in range(keep, len(lines)) if lines[i].startswith("File.WriteText File: ResultFile"))
         assert ',成功,"%PrevV1%","%PrevV2%",%PrevV3%' in lines[rec]
         assert lines[rec + 1] == "NEXT LOOP"
@@ -1379,7 +1381,8 @@ def test_xlsx_details_reads_sheet_and_makes_result_excel(tmp_path):
     assert "%XlsNote%" in txt
     # 開けない・シートが無いときは止める。Excel を開いたままにしない
     assert (txt.count("ON ERROR") - txt.count("SET DlRnErr TO True")
-            - txt.count("SET ColMiss TO True") - txt.count("SET PrevErr TO True")) == 3
+            - txt.count("SET ColMiss TO True") - txt.count("SET PrevErr TO True")
+            - txt.count("SET MarkErr TO True")) == 3
     assert "明細ファイルに「明細」シートがありません" in txt
     assert "明細を1件も処理せずに中止しました。理由：%HaltReason%。" in txt
     # 生成時の点検で警告が出ない（%''% は PAD の空の文字の式）
@@ -1922,6 +1925,35 @@ def test_carry_ignores_captured_names(tmp_path):
     assert "SET CarryCols TO $'''商談名'''" in txt
     assert "SET Col" not in "".join(ln for ln in txt.split("\n") if "Row['日付']" in ln)
     assert not any("TextToFind: $''',日付,'''" in ln and "HeadRep" in ln for ln in txt.split("\n"))
+
+
+def test_web_calls_wait_longer_and_run_mark(tmp_path):
+    """Web サービスの呼び出しは 120 秒まで待つ（既定の 30 秒では、EDI の登録のあとに PAD ごと止まった）。
+    流している最中は印を置き、PAD ごと止まったら次に流すときに聞く。止まった件は流さずに「失敗」にする。"""
+    out = pad.write_robin(load_recording(_RICH), r"C:\temp\d.csv", "番号", str(tmp_path / "r.robin.txt"))
+    txt = open(out, encoding="utf-8").read()
+    lines = [ln.strip() for ln in txt.split("\n")]
+    web = [ln for ln in lines if ln.startswith("Web.InvokeWebService.InvokeWebService ")]
+    assert web and all(" ConnectionTimeout: 120 EncodeRequestBody: False " in ln for ln in web)
+    assert "SET RunMark TO $'''%BaseDir%\\\\pad_result_実行状況.txt'''" in lines
+    # 前回の印が「実行中,ID」なら、止まった件の ID を取り出して聞く
+    i = lines.index("IF (File.IfFile.Exists File: RunMark) THEN")
+    assert i < lines.index("IF (File.IfFile.Exists File: ResultFile) THEN")
+    assert "IF PrevTodo > 0 OR PrevCrash THEN" in lines
+    # 流し始め・1 件ごと・最後に印を書く
+    start = lines.index("File.WriteText File: RunMark TextToWrite: $'''実行中,''' AppendNewLine: True "
+                        "IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8")
+    assert start < lines.index("IF ProxyAuto THEN")
+    row = next(k for k, ln in enumerate(lines) if ln.startswith("File.WriteText File: RunMark TextToWrite: $'''実行中,%RowId%'''"))
+    assert "%RowId% / %RowKey% 開始" in lines[row - 1]
+    end = next(k for k, ln in enumerate(lines) if ln.startswith("File.WriteText File: RunMark TextToWrite: $'''完了'''"))
+    assert end > lines.index("System.TerminateProcess.TerminateProcessByName ProcessName: DriverProc")
+    # 再実行では、止まった件を流さずに「失敗」にする（二重に登録しないように）
+    k = lines.index("IF PrevCrash AND RowId = CrashId THEN")
+    assert lines[k - 2] == "IF RetryMode THEN" and lines[k + 4] == "NEXT LOOP"
+    assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
+    # 結果ファイル名を変えると、印の名前も変わる
+    assert pad.run_mark_name("pad_result_KDDI_2_納入登録.csv") == "pad_result_KDDI_2_納入登録_実行状況.txt"
 
 
 def test_share_folder_copy(tmp_path):
