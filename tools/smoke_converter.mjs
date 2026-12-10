@@ -531,17 +531,19 @@ for (const key of ["setup", "loop", "recover"]) {
   d.getElementById("shareFolder").value = "{{商談名}}\\30.検収情報";
   d.getElementById("shareShots").checked = false;
   d.getElementById("shareDownloads").checked = true;
-  if (d.getElementById("shareWait").value !== "10" || d.getElementById("shareTries").value !== "3") {
-    errors.push("共有フォルダの待ち方の既定が 10 秒・3 回でない");
+  if (d.getElementById("shareWait").value !== "3" || d.getElementById("shareTries").value !== "5") {
+    errors.push("共有フォルダの待ち方の既定が 3 秒・5 回でない");
   }
-  d.getElementById("shareWait").value = "5";
+  d.getElementById("shareWait").value = "4";
+  d.getElementById("shareCheck").checked = true;
   d.getElementById("run").click();
   await new Promise((res) => setTimeout(res, 100));
   const out = d.getElementById("out").value;
   for (const want of ["SET DetailsFile TO $'''%BaseDir%\\\\pad_result_3_要求ID発行.csv'''",
                       "SET ResultFile TO $'''%BaseDir%\\\\pad_result_4_検収状況.csv'''",
                       "SET CarryCols TO $'''商談名'''", "Buttons: Display.Buttons.YesNoCancel",
-                      "SET ShareWaitSec TO 5", "SET ShareTries TO 3"]) {
+                      "SET ShareWaitSec TO 4", "SET ShareTries TO 5",
+                      "Display.ShowMessageDialog.ShowMessageWithTimeout Title: $\'\'\'共有フォルダの確認"]) {
     if (out.indexOf(want) < 0) { errors.push("Robin に入っていない: " + want); }
   }
   msg = d.getElementById("msg").textContent;
@@ -553,11 +555,12 @@ for (const key of ["setup", "loop", "recover"]) {
   const back = dom.window.PadConvert.extractBatchFromRobin(out).batch;
   const o = (back && back.options) || {};
   if (o.resultName !== "pad_result_4_検収状況" || o.sourceResult !== "pad_result_3_要求ID発行.csv" ||
-      o.carryCols !== "商談名" || o.shareWait !== 5 || o.shareTries !== undefined) {
+      o.carryCols !== "商談名" || o.shareWait !== 4 || o.shareTries !== undefined || o.shareCheck !== true) {
     errors.push("結果 CSV の名前・読む結果・引き継ぐ列がバッチ定義に入らない: " + JSON.stringify(o));
   }
   d.getElementById("resetAll").click();
-  if (d.getElementById("resultName").value || d.getElementById("carryCols").value) {
+  if (d.getElementById("resultName").value || d.getElementById("carryCols").value ||
+      d.getElementById("shareCheck").checked) {
     errors.push("最初からやり直しで結果 CSV の名前・引き継ぐ列が消えない");
   }
 }

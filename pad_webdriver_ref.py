@@ -901,8 +901,8 @@ SHARE_COL = "共有フォルダ"
 SHARE_WARN_BAD = "置けませんでした"
 
 
-SHARE_WAIT_DEFAULT = 10
-SHARE_TRIES_DEFAULT = 3
+SHARE_WAIT_DEFAULT = 3
+SHARE_TRIES_DEFAULT = 5
 SHARE_PENDING_HEAD = "結果ファイル,ID,コピー元,置き場所,記録日時"
 SHARE_WARN_NOTFOUND = "共有フォルダに置けませんでした（フォルダが見つかりません）："
 SHARE_WARN_COPY = "共有フォルダに置けませんでした（コピーに失敗）："
@@ -917,7 +917,7 @@ def _clamp_int(v, lo: int, hi: int, default: int) -> int:
 
 
 def share_wait_of(batch: dict) -> tuple:
-    """共有フォルダが見つからないときの待ち方（秒・回数）。既定は 10 秒を最大 3 回。"""
+    """共有フォルダが見つからないときの待ち方（秒・回数）。既定は 3 秒を最大 5 回。"""
     o = (batch or {}).get("options") or {}
     return (_clamp_int(o.get("shareWait"), 1, 60, SHARE_WAIT_DEFAULT),
             _clamp_int(o.get("shareTries"), 0, 10, SHARE_TRIES_DEFAULT))
@@ -932,7 +932,8 @@ def share_of(batch: dict):
     if not folder or not (shots or downloads):
         return None
     wait, tries = share_wait_of(batch)
-    return {"folder": folder, "shots": shots, "downloads": downloads, "wait": wait, "tries": tries}
+    return {"folder": folder, "shots": shots, "downloads": downloads, "wait": wait, "tries": tries,
+            "check": bool(o.get("shareCheck", False))}
 
 
 def share_pending_name(own_res: str) -> str:
@@ -1009,7 +1010,7 @@ def _robin_share_find(ind: str) -> list:
     Box Drive などは、その PC で開いたことのないフォルダを、あとから読みに行く。実機で、
     チームメンバーの PC で開いたことのない商談フォルダが「無い」と判定され、置けなかった
     （エクスプローラーでは開けた）。見つからないときは、中を見に行って読み込ませ、
-    ShareWaitSec 秒待ってから確かめ直す（最大 ShareTries 回。既定は 10 秒を 3 回）。"""
+    ShareWaitSec 秒待ってから確かめ直す（最大 ShareTries 回。既定は 3 秒を 5 回）。"""
     i2, i3, i4, i5 = ind + "    ", ind + "        ", ind + "            ", ind + "                "
     return ([f"{ind}SET ShareFound TO False",
              f"{ind}SET ShareTry TO 0",
@@ -1066,6 +1067,88 @@ def _robin_share_copy(files: str, src: str, ind: str) -> list:
                f"{i2}SET {cap} TO {_robin_str(SHARE_WARN_BAD)}"]
             + [p.format(i=i2) for p in pend]
             + [f"{ind}END"])
+
+
+def _robin_share_precheck(fmt: str, cols: list, details_from_result: bool, key_ref: str,
+                          xlsx: bool) -> list:
+    """流し始めに（ブラウザーを開く前に）、全件の共有フォルダを見に行く。
+
+    Box Drive は、その PC で開いたことのないフォルダをあとから読み込む。先に見に行っておくと、
+    実際に置くときに「見つかりません」になりにくい。同じフォルダは 1 回だけ見る。
+    1 件ごとに、1 秒で自動的に閉じるメッセージで進み具合を出す（実機で確かめた書き方）。
+    見つからないフォルダが残ったら一覧を出し、［はい］続ける／［いいえ］やめる、と聞く。"""
+    i1, i2, i3, i4 = "    ", "        ", "            ", "                "
+    E = _robin_str("")
+    out = ["# ================= 共有フォルダを確かめる（ブラウザーを開く前に全件）=================",
+           "# 開いたことのないフォルダは、見に行くと Box Drive が読み込む。置くときに見つからないことを減らす。",
+           "# 見つからないフォルダが残ったら一覧を出して、続けるかを聞く",
+           "IF Halt = False THEN",
+           f"{i1}SET ChkTotal TO 0",
+           f"{i1}LOOP FOREACH Row IN Rows",
+           f"{i2}SET ChkTotal TO ChkTotal + 1",
+           f"{i1}END",
+           f"{i1}SET ChkIdx TO 0",
+           f"{i1}SET ChkSeen TO {_robin_str('|')}",
+           f"{i1}SET ChkMissN TO 0",
+           f"{i1}SET ChkMiss TO {E}"]
+    if xlsx:
+        out.append(f"{i1}SET EmptyRun TO 0")
+    out += [f"{i1}LOOP FOREACH Row IN Rows",
+            f"{i2}SET ChkIdx TO ChkIdx + 1",
+            "@@COLVARS@@",
+            f"{i2}SET RowId TO Col1",
+            f"{i2}SET RowKey TO {key_ref}",
+            f"{i2}# 流さない件（飛ばす件・前回成功のまま残す件）は見ない"]
+    if details_from_result:
+        out += [f"{i2}IF Row['結果'] <> {_robin_str('成功')} THEN",
+                f"{i3}NEXT LOOP",
+                f"{i2}END"]
+    else:
+        out += [f"{i2}IF Row['skip'] <> {E} THEN",
+                f"{i3}NEXT LOOP",
+                f"{i2}END"]
+    out += [f"{i2}IF RetryMode THEN",
+            f"{i3}Text.Replace.ReplaceText Text: PrevOkIds TextToFind: {_robin_str(',%RowId%,')} "
+            "IgnoreCase: False ReplaceWith: $'''%''%''' ActivateEscapeSequences: False "
+            "ComparisonType: Text.TextComparisonType.Ordinal Result=> PrevOkRep",
+            f"{i3}IF PrevOkRep <> PrevOkIds THEN",
+            f"{i4}NEXT LOOP",
+            f"{i3}END",
+            f"{i2}END"]
+    out += _robin_share_dir(fmt, cols, i2)
+    out += [f"{i2}# 同じフォルダは 1 回だけ見る",
+            f"{i2}Text.Replace.ReplaceText Text: ChkSeen TextToFind: $'''|%ShareDir%|''' IgnoreCase: False "
+            "ReplaceWith: $'''%''%''' ActivateEscapeSequences: False "
+            "ComparisonType: Text.TextComparisonType.Ordinal Result=> ChkSeenRep",
+            f"{i2}IF ChkSeenRep = ChkSeen THEN",
+            f"{i3}SET ChkSeen TO $'''%ChkSeen%%ShareDir%|'''",
+            f"{i3}Display.ShowMessageDialog.ShowMessageWithTimeout Title: {_robin_str('共有フォルダの確認')} "
+            f"Message: {_robin_str('共有フォルダを確かめています：全 %ChkTotal% 件中 %ChkIdx% 件目')} "
+            "Icon: Display.Icon.Information Buttons: Display.Buttons.OK "
+            "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True Timeout: 1 ButtonPressed=> ChkBtn"]
+    out += _robin_share_find(i3)
+    out += [f"{i3}IF ShareFound = False THEN",
+            f"{i4}SET ChkMissN TO ChkMissN + 1",
+            f"{i4}SET ChkMiss TO $'''%ChkMiss%\n%ShareDir%'''",
+            _robin_log("共有フォルダが見つかりません（流し始めの確認）：%ShareDir%", i4),
+            f"{i3}END",
+            f"{i2}END",
+            f"{i1}END",
+            _robin_log("共有フォルダの確認：見つからない %ChkMissN% 件", i1),
+            f"{i1}IF ChkMissN > 0 THEN",
+            f"{i2}Display.ShowMessageDialog.ShowMessage Title: {_robin_str('共有フォルダの確認')} Message: "
+            + _robin_str("見つからない共有フォルダが %ChkMissN% 件あります。\n%ChkMiss%\n\n"
+                         "［はい］このまま続ける（置けなかったものは、流し終わりにもう一度試す）\n"
+                         "［いいえ］やめる（エクスプローラーでフォルダを開いてから、流し直す）")
+            + " Icon: Display.Icon.Warning Buttons: Display.Buttons.YesNo "
+            "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> ChkAns",
+            f"{i2}IF ChkAns <> {_robin_str('Yes')} THEN",
+            f"{i3}SET Halt TO True",
+            f"{i3}SET HaltReason TO {_robin_str('流し始めの確認で、見つからない共有フォルダがあったのでやめました')}",
+            f"{i2}END",
+            f"{i1}END",
+            "END"]
+    return out
 
 
 def _robin_share_pending_head(ind: str) -> list:
@@ -2057,7 +2140,7 @@ def _lint_robin(lines: list, log=print) -> list:
     # 黙って捨てるため、UI に選択肢があっても Robin の綴りが同じとは限らない。
     known_enums = {
         "Display.Icon": {"None", "Information", "Warning", "Question"},
-        "Display.Buttons": {"OK", "OKCancel", "YesNoCancel"},
+        "Display.Buttons": {"OK", "OKCancel", "YesNo", "YesNoCancel"},
         "Display.DefaultButton": {"Button1", "Button2"},
         "Web.Method": {"Get", "Post", "Delete"},
         "File.IfFileExists": {"Append", "Overwrite"},
@@ -2350,6 +2433,9 @@ def parse_robin(text: str):
                                  for ln in lines)
         opts["shareDownloads"] = any(ln.startswith("File.Copy Files: DlRenamed Destination: ShareDir")
                                      for ln in lines)
+        if any(ln.startswith("Display.ShowMessageDialog.ShowMessageWithTimeout Title: $\'\'\'共有フォルダの確認")
+               for ln in lines):
+            opts["shareCheck"] = True
         if sets.get("ShareWaitSec", "").isdigit() and int(sets["ShareWaitSec"]) != SHARE_WAIT_DEFAULT:
             opts["shareWait"] = int(sets["ShareWaitSec"])
         if sets.get("ShareTries", "").isdigit() and int(sets["ShareTries"]) != SHARE_TRIES_DEFAULT:
@@ -3282,7 +3368,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     key_head = key_cols[1] if len(key_cols) > 1 else "業務キー"
     # 結果 CSV の名前（このフロー・前のフロー）と、結果 CSV に引き継ぐ明細の列
     own_res, src_res = result_files(batch, details_from_result)
-    carry = carry_cols(batch)
+    # 画面から取る値（要求ID など）は、入れなくても結果 CSV に残る。明細の列として探さない
+    carry = [c for c in carry_cols(batch) if c not in _capture_names(batch)]
     # エビデンス名・共有フォルダの {{列名}} と引き継ぐ列も、始める前の点検に入れる。
     # 無い列を 1 件目で読みに行くと、PAD ごと止まって原因が分かりにくいため
     _marks = [m.group(1) for m in _COL_MARK.finditer(str(shot_name))]
@@ -3544,6 +3631,26 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         A("")
     L.extend(_robin_retry_ask(id_col, caps, own_res))
     A("")
+    # 明細の読み込み（と列の点検）。共有フォルダを流し始めに確かめるときは、ブラウザーを開く前に読む
+    _csv_read = ("File.ReadFromCSVFile.ReadCSV CSVFile: DetailsFile "
+                 "Encoding: File.CSVEncoding.UTF8 TrimFields: True "
+                 "FirstLineContainsColumnNames: True "
+                 "ColumnsSeparator: File.CSVColumnsSeparator.Comma CSVTable=> Rows")
+    _read_blk = ["# ================= 明細（CSV）を読み込む =================", "IF Halt = False THEN"]
+    if xlsx:
+        # 読めなかったら Halt
+        _read_blk += _robin_read_xlsx("    ", _csv_read)
+    else:
+        _read_blk.append("    " + _csv_read)
+        # 足りなければ Halt。結果 CSV を書き始める前に閉じる（前の結果を空で上書きしない）
+        _read_blk += _robin_check_columns(cols, details_from_result, "    ")
+    _read_blk.append("END")
+    precheck = bool(share and share["check"])
+    if precheck:
+        L.extend(_read_blk)
+        L.extend(_robin_share_precheck(share["folder"], cols, details_from_result,
+                                       "Col2" if len(key_cols) > 1 else _robin_str(""), xlsx))
+        A("")
     _emit_proxy_auto(A)
     A("# ドライバーをどう用意したか。ログとダイアログに出す。")
     _fx = _robin_str("固定パス（AutoDriver=False のためブラウザー更新時は手動で入れ替え）")
@@ -4008,24 +4115,9 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A(f"Folder.Create FolderPath: {_robin_str(_dl_parent)} "
       f"FolderName: {_robin_str(_dl_leaf)} Folder=> DlDirObj")
     A("")
-    A("# ================= 明細（CSV）を読み込む =================")
+    if not precheck:
+        L.extend(_read_blk)
     A("IF Halt = False THEN")
-    _csv_read = ("File.ReadFromCSVFile.ReadCSV CSVFile: DetailsFile "
-                 "Encoding: File.CSVEncoding.UTF8 TrimFields: True "
-                 "FirstLineContainsColumnNames: True "
-                 "ColumnsSeparator: File.CSVColumnsSeparator.Comma CSVTable=> Rows")
-    if xlsx:
-        L.extend(_robin_read_xlsx("    ", _csv_read))
-        # 読めなかったら Halt。ここで一度閉じて、続きは Halt でないときだけ
-        A("END")
-        A("IF Halt = False THEN")
-    else:
-        A("    " + _csv_read)
-    if not xlsx:
-        L.extend(_robin_check_columns(cols, details_from_result, "    "))
-        # 足りなければ Halt。結果 CSV を書き始める前に閉じる（前の結果を空で上書きしない）
-        A("END")
-        A("IF Halt = False THEN")
     A("    # 結果 CSV は、そのまま明細として読み直せる列構成にする。")
     A("    # ID だけでなく業務キーも入れないと、再実行で対象を特定できない。")
     # 画面から読み取った値も列にする。次のバッチの明細としてそのまま渡せる。

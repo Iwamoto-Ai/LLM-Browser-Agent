@@ -1879,6 +1879,51 @@ def test_share_retry_at_end_of_run(tmp_path):
     assert "SharePending" not in _robin_no_embed(load_recording(_RICH), tmp_path)
 
 
+def test_share_precheck_before_browser(tmp_path):
+    """流し始めに（ブラウザーを開く前に）全件の共有フォルダを見に行く。同じフォルダは 1 回だけ。
+    1 件ごとに 1 秒で閉じるメッセージで進み具合を出す（実機で確かめた書き方）。
+    見つからないフォルダが残ったら一覧を出し、［はい］続ける／［いいえ］やめる。"""
+    for path in (r"C:\temp\d.csv", r"C:\temp\d.xlsx"):
+        b = load_recording(_RICH)
+        b["options"].update({"shareFolder": "{{件名}}\\10.受注申請", "shareShots": True, "shareCheck": True})
+        out = pad.write_robin(b, path, "番号", str(tmp_path / "p.robin.txt"), share_root="~\\Box")
+        txt = open(out, encoding="utf-8").read()
+        lines = [ln.strip() for ln in txt.split("\n")]
+        pre = lines.index("# ================= 共有フォルダを確かめる（ブラウザーを開く前に全件）=================")
+        # 明細を読むのはブラウザーを開く前、確かめるのはその後で、ドライバーを用意する前
+        read = lines.index("# ================= 明細（CSV）を読み込む =================")
+        assert read < pre < lines.index("IF ProxyAuto THEN")
+        assert lines.count("# ================= 明細（CSV）を読み込む =================") == 1
+        prog = next(i for i, ln in enumerate(lines) if ln.startswith("Display.ShowMessageDialog.ShowMessageWithTimeout"))
+        assert "全 %ChkTotal% 件中 %ChkIdx% 件目" in lines[prog] and "Timeout: 1 ButtonPressed=> ChkBtn" in lines[prog]
+        assert pre < prog and lines[prog - 2] == "IF ChkSeenRep = ChkSeen THEN"
+        assert lines[prog + 3] == "LOOP WHILE ShareFound = False AND ShareTry <= ShareTries"
+        ask = next(i for i, ln in enumerate(lines) if "Buttons: Display.Buttons.YesNo " in ln)
+        assert lines[ask + 1] == "IF ChkAns <> $'''Yes''' THEN"
+        # 明細の列を取り出してから共有フォルダを決める
+        assert "SET Col3 TO Row['件名']" in lines[pre:prog]
+        assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
+        got, _ = pad.parse_robin(txt.split("\n# ---------- 元のバッチ定義")[0])
+        assert got["options"]["shareCheck"] is True
+    # オフなら入らず、明細はこれまでどおりログインのあとで読む
+    b = load_recording(_RICH)
+    b["options"].update({"shareFolder": "{{件名}}\\10.受注申請", "shareShots": True})
+    txt = _robin_no_embed(b, tmp_path)
+    assert "ShowMessageWithTimeout" not in txt
+    assert txt.index("明細（CSV）を読み込む") > txt.index("IF ProxyAuto THEN")
+
+
+def test_carry_ignores_captured_names(tmp_path):
+    """画面から取る値（要求ID など）は、引き継ぐ列に入れても明細の列として探さない（入れなくても結果に残る）。
+    以前は明細に無い列として、流し始めの点検で止まるか、1 件目で PAD ごと止まった。"""
+    b = load_recording(_RICH)
+    b["options"].update({"carryCols": "商談名,日付"})          # 日付は画面から取る値
+    txt = _robin_no_embed(b, tmp_path)
+    assert "SET CarryCols TO $'''商談名'''" in txt
+    assert "SET Col" not in "".join(ln for ln in txt.split("\n") if "Row['日付']" in ln)
+    assert not any("TextToFind: $''',日付,'''" in ln and "HeadRep" in ln for ln in txt.split("\n"))
+
+
 def test_share_folder_copy(tmp_path):
     """共有フォルダ（Box Drive・OneDrive など）へのコピー。書き方は実機の Box Drive で確かめた
     （フォルダーが存在する場合・ファイルのコピー）。置けなくても件は成功のまま、理由と列に残す。"""
@@ -1908,8 +1953,8 @@ def test_share_folder_copy(tmp_path):
     assert len(copies) == len(dls)
     assert "IF ChkErr = $'''''' THEN" in lines[copies[0] - 25:copies[0]]
     # Box Drive などは開いたことのないフォルダをあとから読む。見つからなければ中を見に行き、待って確かめ直す
-    # （既定は 10 秒を最大 3 回。フローの設定で変えられる）
-    assert "SET ShareWaitSec TO 10" in lines and "SET ShareTries TO 3" in lines
+    # （既定は 3 秒を最大 5 回。フローの設定で変えられる）
+    assert "SET ShareWaitSec TO 3" in lines and "SET ShareTries TO 5" in lines
     j = lines.index("LOOP WHILE ShareFound = False AND ShareTry <= ShareTries")
     assert lines[j + 1] == "IF (Folder.IfFolderExists.Exists Path: ShareDir) THEN"
     assert lines[j + 4] == "IF ShareTry < ShareTries THEN"

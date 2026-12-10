@@ -214,10 +214,14 @@
     <label class="inline"><input type="checkbox" id="shareShots" checked> エビデンス</label>
     <label class="inline"><input type="checkbox" id="shareDownloads"> ダウンロードしたファイル</label></div>
   <div><label for="shareWait">共有フォルダが見つからないとき</label>
-    <input type="number" id="shareWait" value="10" min="1" max="60" step="1"> 秒待って確かめ直す（最大
-    <input type="number" id="shareTries" value="3" min="0" max="10" step="1"> 回）
+    <input type="number" id="shareWait" value="3" min="1" max="60" step="1"> 秒待って確かめ直す（最大
+    <input type="number" id="shareTries" value="5" min="0" max="10" step="1"> 回）
     <div class="hint">Box Drive は、その PC で開いたことのないフォルダを読み込むのに時間がかかる。それでも置けなかったものは、
       流し終わり（ブラウザーを閉じたあと）にもう一度試す。残ったものは結果 CSV と「結果ファイル名_共有フォルダ未配置.csv」に残る</div></div>
+  <div><label class="inline"><input type="checkbox" id="shareCheck">
+      流し始めに、全件の共有フォルダを確かめる（ブラウザーを開く前）</label>
+    <div class="hint">開いたことのないフォルダを先に見に行き、Box Drive に読み込ませておく。1 件ごとに「全 12 件中 3 件目」と
+      1 秒出す。見つからないフォルダがあれば一覧を出し、続けるかを聞く</div></div>
   <div class="subhead">サイトの設定</div>
   <div class="hint">サイトに合わせる設定。既定は「画面が落ち着くまで待つ」だけオフで、ほかはオン。合わないサイトだけ変える。</div>
   <div><label for="stepWait">要素が見つかるまで待つ</label>
@@ -1446,7 +1450,8 @@ function shareOf(batch) {
   var downloads = !!o.shareDownloads;
   if (!folder || !(shots || downloads)) { return null; }
   var w = shareWaitOf(batch);
-  return { folder: folder, shots: shots, downloads: downloads, wait: w.wait, tries: w.tries };
+  return { folder: folder, shots: shots, downloads: downloads, wait: w.wait, tries: w.tries,
+           check: !!o.shareCheck };
 }
 
 function clampIntOr(v, lo, hi, def) {
@@ -1455,10 +1460,10 @@ function clampIntOr(v, lo, hi, def) {
   return Math.min(Math.max(parseInt(t, 10), lo), hi);
 }
 
-// 共有フォルダが見つからないときの待ち方（share_wait_of と同じ）。既定は 10 秒を最大 3 回
+// 共有フォルダが見つからないときの待ち方（share_wait_of と同じ）。既定は 3 秒を最大 5 回
 function shareWaitOf(batch) {
   var o = (batch && batch.options) || {};
-  return { wait: clampIntOr(o.shareWait, 1, 60, 10), tries: clampIntOr(o.shareTries, 0, 10, 3) };
+  return { wait: clampIntOr(o.shareWait, 1, 60, 3), tries: clampIntOr(o.shareTries, 0, 10, 5) };
 }
 
 var SHARE_WHAT_SHOTS = "エビデンス";
@@ -1519,8 +1524,8 @@ function robinShareDir(fmt, cols, ind) {
              ind + "SET ShareWarn TO " + robinStr("")]);
 }
 
-var SHARE_WAIT_DEFAULT = 10;
-var SHARE_TRIES_DEFAULT = 3;
+var SHARE_WAIT_DEFAULT = 3;
+var SHARE_TRIES_DEFAULT = 5;
 var SHARE_PENDING_HEAD = "結果ファイル,ID,コピー元,置き場所,記録日時";
 var SHARE_WARN_NOTFOUND = "共有フォルダに置けませんでした（フォルダが見つかりません）：";
 var SHARE_WARN_COPY = "共有フォルダに置けませんでした（コピーに失敗）：";
@@ -1598,6 +1603,78 @@ function robinShareCopy(files, src, ind) {
              i2 + "SET " + cap + " TO " + robinStr(SHARE_WARN_BAD),
              pend(i2),
              ind + "END"]);
+}
+
+// 流し始めに（ブラウザーを開く前に）、全件の共有フォルダを見に行く（_robin_share_precheck と同じ）
+function robinSharePrecheck(fmt, cols, fromResult, keyRef, xlsx) {
+  var i1 = "    ", i2 = "        ", i3 = "            ", i4 = "                ";
+  var E = robinStr("");
+  var out = ["# ================= 共有フォルダを確かめる（ブラウザーを開く前に全件）=================",
+             "# 開いたことのないフォルダは、見に行くと Box Drive が読み込む。置くときに見つからないことを減らす。",
+             "# 見つからないフォルダが残ったら一覧を出して、続けるかを聞く",
+             "IF Halt = False THEN",
+             i1 + "SET ChkTotal TO 0",
+             i1 + "LOOP FOREACH Row IN Rows",
+             i2 + "SET ChkTotal TO ChkTotal + 1",
+             i1 + "END",
+             i1 + "SET ChkIdx TO 0",
+             i1 + "SET ChkSeen TO " + robinStr("|"),
+             i1 + "SET ChkMissN TO 0",
+             i1 + "SET ChkMiss TO " + E];
+  if (xlsx) { out.push(i1 + "SET EmptyRun TO 0"); }
+  out.push(i1 + "LOOP FOREACH Row IN Rows",
+           i2 + "SET ChkIdx TO ChkIdx + 1",
+           "@@COLVARS@@",
+           i2 + "SET RowId TO Col1",
+           i2 + "SET RowKey TO " + keyRef,
+           i2 + "# 流さない件（飛ばす件・前回成功のまま残す件）は見ない");
+  if (fromResult) {
+    out.push(i2 + "IF Row['結果'] <> " + robinStr("成功") + " THEN", i3 + "NEXT LOOP", i2 + "END");
+  } else {
+    out.push(i2 + "IF Row['skip'] <> " + E + " THEN", i3 + "NEXT LOOP", i2 + "END");
+  }
+  out.push(i2 + "IF RetryMode THEN",
+           i3 + "Text.Replace.ReplaceText Text: PrevOkIds TextToFind: " + robinStr(",%RowId%,") +
+             " IgnoreCase: False ReplaceWith: $'''%''%''' ActivateEscapeSequences: False " +
+             "ComparisonType: Text.TextComparisonType.Ordinal Result=> PrevOkRep",
+           i3 + "IF PrevOkRep <> PrevOkIds THEN",
+           i4 + "NEXT LOOP",
+           i3 + "END",
+           i2 + "END");
+  out = out.concat(robinShareDir(fmt, cols, i2));
+  out.push(i2 + "# 同じフォルダは 1 回だけ見る",
+           i2 + "Text.Replace.ReplaceText Text: ChkSeen TextToFind: $'''|%ShareDir%|''' IgnoreCase: False " +
+             "ReplaceWith: $'''%''%''' ActivateEscapeSequences: False " +
+             "ComparisonType: Text.TextComparisonType.Ordinal Result=> ChkSeenRep",
+           i2 + "IF ChkSeenRep = ChkSeen THEN",
+           i3 + "SET ChkSeen TO $'''%ChkSeen%%ShareDir%|'''",
+           i3 + "Display.ShowMessageDialog.ShowMessageWithTimeout Title: " + robinStr("共有フォルダの確認") +
+             " Message: " + robinStr("共有フォルダを確かめています：全 %ChkTotal% 件中 %ChkIdx% 件目") +
+             " Icon: Display.Icon.Information Buttons: Display.Buttons.OK " +
+             "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True Timeout: 1 ButtonPressed=> ChkBtn");
+  out = out.concat(robinShareFind(i3));
+  out.push(i3 + "IF ShareFound = False THEN",
+           i4 + "SET ChkMissN TO ChkMissN + 1",
+           i4 + "SET ChkMiss TO $'''%ChkMiss%\n%ShareDir%'''",
+           robinLog("共有フォルダが見つかりません（流し始めの確認）：%ShareDir%", i4),
+           i3 + "END",
+           i2 + "END",
+           i1 + "END",
+           robinLog("共有フォルダの確認：見つからない %ChkMissN% 件", i1),
+           i1 + "IF ChkMissN > 0 THEN",
+           i2 + "Display.ShowMessageDialog.ShowMessage Title: " + robinStr("共有フォルダの確認") + " Message: " +
+             robinStr("見つからない共有フォルダが %ChkMissN% 件あります。\n%ChkMiss%\n\n" +
+                      "［はい］このまま続ける（置けなかったものは、流し終わりにもう一度試す）\n" +
+                      "［いいえ］やめる（エクスプローラーでフォルダを開いてから、流し直す）") +
+             " Icon: Display.Icon.Warning Buttons: Display.Buttons.YesNo " +
+             "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> ChkAns",
+           i2 + "IF ChkAns <> " + robinStr("Yes") + " THEN",
+           i3 + "SET Halt TO True",
+           i3 + "SET HaltReason TO " + robinStr("流し始めの確認で、見つからない共有フォルダがあったのでやめました"),
+           i2 + "END",
+           i1 + "END",
+           "END");
+  return out;
 }
 
 function robinSharePendingHead(ind) {
@@ -2322,7 +2399,7 @@ var BATCH_OPTION_KEYS = ["idCol", "browser", "shotName", "detailsName", "downloa
                          "detailsFromResult", "stepWait", "preferClickable",
                          "blurAfterFill", "waitIdle", "shotFromKeys", "autoColumns", "resultXlsx",
                          "shareFolder", "shareShots", "shareDownloads",
-                         "resultName", "sourceResult", "carryCols", "shareWait", "shareTries"];
+                         "resultName", "sourceResult", "carryCols", "shareWait", "shareTries", "shareCheck"];
 
 // バッチ定義から設定を読む。無ければ空。
 function batchOptions(batch) {
@@ -2682,7 +2759,7 @@ function buildBatch(steps, assigns, title, options) {
 function lintRobin(lines) {
   var knownEnums = {
     "Display.Icon": ["None", "Information", "Warning", "Question"],
-    "Display.Buttons": ["OK", "OKCancel", "YesNoCancel"],
+    "Display.Buttons": ["OK", "OKCancel", "YesNo", "YesNoCancel"],
     "Display.DefaultButton": ["Button1", "Button2"],
     "Web.Method": ["Get", "Post", "Delete"],
     "File.IfFileExists": ["Append", "Overwrite"],
@@ -3034,6 +3111,9 @@ function parseRobin(text) {
     opts.shareFolder = sf;
     opts.shareShots = lines.some(function (l) { return startsWith(l, "File.Copy Files: ShotPath Destination: ShareDir"); });
     opts.shareDownloads = lines.some(function (l) { return startsWith(l, "File.Copy Files: DlRenamed Destination: ShareDir"); });
+    if (lines.some(function (l) {
+      return startsWith(l, "Display.ShowMessageDialog.ShowMessageWithTimeout Title: $\'\'\'共有フォルダの確認");
+    })) { opts.shareCheck = true; }
     if (isDigits(get("ShareWaitSec")) && parseInt(get("ShareWaitSec"), 10) !== SHARE_WAIT_DEFAULT) {
       opts.shareWait = parseInt(get("ShareWaitSec"), 10);
     }
@@ -3984,7 +4064,9 @@ function buildRobin(batch, opt) {
   var keyHead = keyCols.length > 1 ? keyCols[1] : "業務キー";
   // 結果 CSV の名前（このフロー・前のフロー）と、結果 CSV に引き継ぐ明細の列
   var rf = resultFiles(batch, !!opt.detailsFromResult);
-  var carry = carryCols(batch);
+  // 画面から取る値（要求ID など）は、入れなくても結果 CSV に残る。明細の列として探さない
+  var capNames = captureNames(batch);
+  var carry = carryCols(batch).filter(function (c) { return capNames.indexOf(c) < 0; });
   // エビデンス名・共有フォルダの {{列名}} と引き継ぐ列も、始める前の点検に入れる
   var markRe = new RegExp("\\{\\{(?!SECRET:)(" + WORD + "+)\\}\\}", "gu");
   var marks = [], mm;
@@ -4251,6 +4333,28 @@ function buildRobin(batch, opt) {
   }
   L = L.concat(robinRetryAsk(idCol, caps, rf.own));
   A("");
+  // 明細の読み込み（と列の点検）。共有フォルダを流し始めに確かめるときは、ブラウザーを開く前に読む
+  var csvRead = "File.ReadFromCSVFile.ReadCSV CSVFile: DetailsFile " +
+    "Encoding: File.CSVEncoding.UTF8 TrimFields: True " +
+    "FirstLineContainsColumnNames: True " +
+    "ColumnsSeparator: File.CSVColumnsSeparator.Comma CSVTable=> Rows";
+  var readBlk = ["# ================= 明細（CSV）を読み込む =================", "IF Halt = False THEN"];
+  if (xlsx) {
+    // 読めなかったら Halt
+    readBlk = readBlk.concat(robinReadXlsx("    ", csvRead));
+  } else {
+    readBlk.push("    " + csvRead);
+    // 足りなければ Halt。結果 CSV を書き始める前に閉じる（前の結果を空で上書きしない）
+    readBlk = readBlk.concat(robinCheckColumns(cols, !!opt.detailsFromResult, "    "));
+  }
+  readBlk.push("END");
+  var precheck = !!(share && share.check);
+  if (precheck) {
+    L = L.concat(readBlk);
+    L = L.concat(robinSharePrecheck(share.folder, cols, !!opt.detailsFromResult,
+                                    keyCols.length > 1 ? "Col2" : robinStr(""), xlsx));
+    A("");
+  }
   emitProxyAuto(A);
   A("# ドライバーをどう用意したか。ログとダイアログに出す。");
   A("SET DriverSrc TO " + robinStr("固定パス（AutoDriver=False のためブラウザー更新時は手動で入れ替え）"));
@@ -4691,26 +4795,8 @@ function buildRobin(batch, opt) {
   A("Folder.Create FolderPath: " + robinStr(dl.dir.slice(0, dlCut)) +
     " FolderName: " + robinStr(dl.dir.slice(dlCut + 1)) + " Folder=> DlDirObj");
   A("");
-  A("# ================= 明細（CSV）を読み込む =================");
+  if (!precheck) { L = L.concat(readBlk); }
   A("IF Halt = False THEN");
-  var csvRead = "File.ReadFromCSVFile.ReadCSV CSVFile: DetailsFile " +
-    "Encoding: File.CSVEncoding.UTF8 TrimFields: True " +
-    "FirstLineContainsColumnNames: True " +
-    "ColumnsSeparator: File.CSVColumnsSeparator.Comma CSVTable=> Rows";
-  if (xlsx) {
-    L = L.concat(robinReadXlsx("    ", csvRead));
-    // 読めなかったら Halt。ここで一度閉じて、続きは Halt でないときだけ
-    A("END");
-    A("IF Halt = False THEN");
-  } else {
-    A("    " + csvRead);
-  }
-  if (!xlsx) {
-    L = L.concat(robinCheckColumns(cols, !!opt.detailsFromResult, "    "));
-    // 足りなければ Halt。結果 CSV を書き始める前に閉じる（前の結果を空で上書きしない）
-    A("END");
-    A("IF Halt = False THEN");
-  }
   A("    # 結果 CSV は、そのまま明細として読み直せる列構成にする。");
   A("    # ID だけでなく業務キーも入れないと、再実行で対象を特定できない。");
   // 画面から読み取った値も列にする。次のバッチの明細としてそのまま渡せる。
@@ -5004,7 +5090,7 @@ function buildRobin(batch, opt) {
   }
   var colvars = sets.join("\n");
   // 置き換えは関数で渡す（文字列だと中の $' が特別な意味になり、Robin のリテラルが壊れる）
-  var body = L.join("\n").replace("@@COLVARS@@", function () { return colvars; }) + "\n" + embed.join("\n");
+  var body = L.join("\n").split("@@COLVARS@@").join(colvars) + "\n" + embed.join("\n");
   var warns = warnUnsupportedSteps(batch).concat(lintRobin(body.split("\n")));
   return { robin: body + "\n", jsact: jsOne + "\n", warns: warns, columns: cols.slice() };
 }
@@ -5323,8 +5409,9 @@ root.PadConvert = {
     $("shareShots").checked = o.shareShots === undefined ? true : !!o.shareShots;
     $("shareDownloads").checked = !!o.shareDownloads;
     $("shareFolderWarn").hidden = true;
-    $("shareWait").value = o.shareWait !== undefined ? o.shareWait : 10;
-    $("shareTries").value = o.shareTries !== undefined ? o.shareTries : 3;
+    $("shareWait").value = o.shareWait !== undefined ? o.shareWait : 3;
+    $("shareTries").value = o.shareTries !== undefined ? o.shareTries : 5;
+    $("shareCheck").checked = !!o.shareCheck;
     // 結果 CSV の名前・読む結果・引き継ぐ列も読み込んだフローのもの（入っていなければ既定）
     $("resultName").value = o.resultName || "";
     $("sourceResult").value = o.sourceResult || "";
@@ -5381,9 +5468,10 @@ root.PadConvert = {
       resultName: PadConvert.baseRel($("resultName").value),
       sourceResult: PadConvert.baseRel($("sourceResult").value),
       carryCols: $("carryCols").value.trim(),
-      // 既定（10 秒・3 回）のときはバッチ定義に入れない
-      shareWait: notDefault($("shareWait").value, 10),
-      shareTries: notDefault($("shareTries").value, 3)
+      // 既定（3 秒・5 回）のときはバッチ定義に入れない
+      shareWait: notDefault($("shareWait").value, 3),
+      shareTries: notDefault($("shareTries").value, 5),
+      shareCheck: $("shareCheck").checked ? true : ""
     };
   }
 
@@ -6082,7 +6170,7 @@ root.PadConvert = {
     $("shareFolder").value = ""; $("shareShots").checked = true; $("shareDownloads").checked = false;
     $("shareFolderWarn").hidden = true;
     $("resultName").value = ""; $("sourceResult").value = ""; $("carryCols").value = "";
-    $("shareWait").value = 10; $("shareTries").value = 3;
+    $("shareWait").value = 3; $("shareTries").value = 5; $("shareCheck").checked = false;
     $("resultNameWarn").hidden = true; $("sourceResultWarn").hidden = true;
     show("ok", "最初からやり直せます。PAD 実行 PC の設定はそのまま残してあります。");
   });

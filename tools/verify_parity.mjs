@@ -68,7 +68,7 @@ const SHARE_BATCH = path.join(os.tmpdir(), "parity_share_batch.json");
   const b = JSON.parse(fs.readFileSync("tests/fixtures/robin_parse_rich_batch.json", "utf8"));
   b.options = Object.assign({}, b.options || {}, { shareFolder: "{{件名}}\\10.受注申請",
                                                    shareShots: true, shareDownloads: true,
-                                                   shareWait: 5, shareTries: 2 });
+                                                   shareWait: 5, shareTries: 2, shareCheck: true });
   const dls = b.loop.filter((st) => st.type === "download");
   dls[0].checkFile = { cells: "L11", rule: "nonempty", sheet: "", value: "" };
   fs.writeFileSync(SHARE_BATCH, JSON.stringify(b, null, 2), "utf8");
@@ -82,7 +82,7 @@ const RESULT_BATCH = path.join(os.tmpdir(), "parity_result_batch.json");
                                                    sourceResult: "pad_result_3_要求ID発行.csv",
                                                    carryCols: "商談名、件名",
                                                    shareFolder: "{{商談名}}\\30.検収情報",
-                                                   shareShots: false, shareDownloads: true });
+                                                   shareShots: false, shareDownloads: true, shareCheck: true });
   b.loop = b.loop.filter((st) => st.type !== "screenshot");
   fs.writeFileSync(RESULT_BATCH, JSON.stringify(b, null, 2), "utf8");
 }
@@ -124,6 +124,9 @@ const cases = [
   { batch: SHARE_BATCH, idCol: "番号", details: "C:\\temp\\d.csv", browser: "edge",
     py: ["--share-root", "~\\Box\\SalesforceV3\\商談"], js: { shareRoot: "~\\Box\\SalesforceV3\\商談" },
     label: "共有フォルダへのコピー" },
+  { batch: SHARE_BATCH, idCol: "番号", details: "C:\\temp\\d.xlsx", browser: "edge",
+    py: ["--share-root", "~\\Box"], js: { shareRoot: "~\\Box" },
+    label: "共有フォルダを流し始めに確かめる（Excel の明細）" },
   { batch: RESULT_BATCH, idCol: "番号", details: "C:\\parity_no_such_dir\\pad_result.csv", browser: "edge",
     py: ["--details-from-result", "--share-root", "~\\Box"], js: { detailsFromResult: true, shareRoot: "~\\Box" },
     label: "結果 CSV の名前・引き継ぐ列・ダウンロードだけ" },
