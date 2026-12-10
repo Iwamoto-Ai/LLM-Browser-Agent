@@ -35,13 +35,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      # jsdom 31 は Node 22 以上が要る（Node 20 では undici の読み込みで落ちた。2026-12 の jsdom 31.1.0 から）。
+      # jsdom は大きい版を固定し、新しい版が出ても急に落ちないようにする
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - name: Verify browser converter matches Python
         run: node tools/verify_parity.mjs
       - name: Install jsdom
-        run: npm install --no-save jsdom
+        run: npm install --no-save jsdom@31
       - name: Smoke test the converter page
         run: node tools/smoke_converter.mjs
       - name: Replay practice batches against the practice site
