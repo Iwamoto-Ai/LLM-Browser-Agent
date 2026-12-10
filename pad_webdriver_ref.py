@@ -936,6 +936,12 @@ def share_of(batch: dict):
             "check": bool(o.get("shareCheck", False))}
 
 
+def run_mark_name(own_res: str) -> str:
+    """流している最中の印のファイルの名前（このフローの結果ファイル名から作る）。"""
+    stem = own_res[:-4] if own_res.lower().endswith(".csv") else own_res
+    return stem + "_実行状況.txt"
+
+
 def share_pending_name(own_res: str) -> str:
     """まだ置けていないファイルの一覧の名前（このフローの結果ファイル名から作る。フローごとに分ける）。"""
     stem = own_res[:-4] if own_res.lower().endswith(".csv") else own_res
@@ -1500,6 +1506,10 @@ def _safe_comment(text: str, cols: list) -> str:
 # 実機で確認した必須引数。EncodeRequestBody: False が無いと本文が URL エンコードされ、
 # WebDriver が invalid argument: missing command parameters を返して何も動かない。
 _WEB_FLAGS = "EncodeRequestBody: False FailOnErrorStatus: False"
+# PAD の「Web サービスを呼び出す」は既定で 30 秒しか待たない。EDI の登録のあとなど、ブラウザーが
+# 画面の読み込みに 30 秒以上かかると、その呼び出しが時間切れになって PAD ごと止まった（実機の納入登録）。
+# ボタンは押し直さない（二重登録になる）ので、待ち時間そのものを延ばす。書き方は実機の PAD で確かめた
+WEB_TIMEOUT = 120
 
 
 def _web(url: str, method: str, body: str, resp: str, status: str,
@@ -1508,7 +1518,7 @@ def _web(url: str, method: str, body: str, resp: str, status: str,
     b = f"RequestBody: {body} " if body else ""
     return (f"{indent}Web.InvokeWebService.InvokeWebService Url: {url} "
             f"Method: Web.Method.{method} Accept: AppJson ContentType: AppJson "
-            f"{b}{_WEB_FLAGS} Response=> {resp} StatusCode=> {status}")
+            f"{b}ConnectionTimeout: {WEB_TIMEOUT} {_WEB_FLAGS} Response=> {resp} StatusCode=> {status}")
 
 
 def _robin_shot(indent: str, file_var: str) -> list:
@@ -2708,10 +2718,40 @@ def _robin_retry_ask(id_col: str, caps: list, res_name: str) -> list:
            f"# 結果 CSV（{res_name}）に「失敗」か「未実行」の行があれば、流し始めに聞く。",
            "#   ［はい］その件だけ流す（前回「成功」した件は、前回の記録をそのまま残す）",
            "#   ［いいえ］明細の最初から流す　［キャンセル］流さずにやめる",
-           "# 無ければ聞かずに最初から流す。前回の結果の列が今のフローと違うときも聞かない",
+           "# 無ければ聞かずに最初から流す。前回の結果の列が今のフローと違うときも聞かない。",
+           "# 前回 PAD ごと止まった（印が「実行中」のまま）ときも聞く。止まった件は、今回は流さずに「失敗」にする",
+           "# （EDI では済んでいることがあり、流すと二重に登録するおそれがあるため）",
            f"SET PrevOkIds TO {_robin_str(',')}",
            "SET KeptCount TO 0",
-           "IF Halt = False THEN",
+           "SET PrevCrash TO False",
+           f"SET CrashId TO {E}",
+           f"SET PrevNote TO {E}",
+           "IF (File.IfFile.Exists File: RunMark) THEN",
+           f"{i1}SET MarkErr TO False",
+           f"{i1}File.ReadTextFromFile.ReadTextAsList File: RunMark "
+           "Encoding: File.TextFileEncoding.UTF8 Contents=> MarkLines"]
+    out += _robin_on_error(i1, "MarkErr")
+    out += [f"{i1}IF MarkErr = False THEN",
+            f"{i2}IF MarkLines.Count > 0 THEN",
+            f"{i3}SET MarkLn TO MarkLines[0]",
+            f"{i3}Text.Replace.ReplaceText Text: MarkLn TextToFind: {_robin_str('実行中,')} "
+            "IgnoreCase: False ReplaceWith: $'''%''%''' ActivateEscapeSequences: False "
+            "ComparisonType: Text.TextComparisonType.Ordinal Result=> CrashId",
+            f"{i3}IF CrashId <> MarkLn THEN",
+            f"{i4}SET PrevCrash TO True",
+            f"{i4}IF CrashId = {E} THEN",
+            f"{i4}    SET PrevNote TO " + _robin_str("前回は途中で止まりました（明細の 1 件目に入る前）。\n\n"),
+            f"{i4}ELSE",
+            f"{i4}    SET PrevNote TO " + _robin_str("前回は途中で止まりました（止まった件：%CrashId%）。"
+                                                  "この件は EDI で済んでいるかを確かめてください"
+                                                  "（［はい］のときは流さずに「失敗」にします）。\n\n"),
+            f"{i4}END",
+            _robin_log("前回は途中で止まりました（止まった件：%CrashId%）", i4),
+            f"{i3}END",
+            f"{i2}END",
+            f"{i1}END",
+            "END",
+            "IF Halt = False THEN",
            f"{i1}IF (File.IfFile.Exists File: ResultFile) THEN",
            f"{i2}SET PrevErr TO False",
            f"{i2}SET PrevMiss TO False",
@@ -2746,6 +2786,7 @@ def _robin_retry_ask(id_col: str, caps: list, res_name: str) -> list:
             f"{i2}IF PrevErr = False AND PrevMiss = False THEN",
             f"{i3}SET PrevNg TO 0",
             f"{i3}SET PrevUndone TO 0",
+            f"{i3}SET PrevOkN TO 0",
             f"{i3}LOOP FOREACH PrevRow IN PrevRows",
             f"{i4}SET PrevId TO PrevRow['{id_col}']",
             f"{i4}SET PrevRes TO PrevRow['結果']",
@@ -2756,15 +2797,16 @@ def _robin_retry_ask(id_col: str, caps: list, res_name: str) -> list:
             f"{i4}    SET PrevUndone TO PrevUndone + 1",
             f"{i4}END",
             f"{i4}IF PrevRes = {_robin_str('成功')} THEN",
+            f"{i4}    SET PrevOkN TO PrevOkN + 1",
             f"{i4}    SET PrevOkIds TO $'''%PrevOkIds%%PrevId%,'''",
             f"{i4}END",
             f"{i3}END",
             f"{i3}SET PrevTodo TO PrevNg + PrevUndone",
-            f"{i3}IF PrevTodo > 0 THEN",
+            f"{i3}IF PrevTodo > 0 OR PrevCrash THEN",
             f"{i4}Display.ShowMessageDialog.ShowMessage Title: {_robin_str('前回の結果')} Message: "
-            + _robin_str(f"前回の結果（{res_name}）に、失敗 %PrevNg% 件・未実行 %PrevUndone% 件があります。"
-                         "その件だけ流し直しますか？\n\n"
-                         "［はい］失敗・未実行の件だけ（成功した件は前回の記録を残す）\n"
+            + _robin_str(f"%PrevNote%前回の結果（{res_name}）：成功 %PrevOkN% 件・失敗 %PrevNg% 件・"
+                         "未実行 %PrevUndone% 件。成功した件を残して、残りを流し直しますか？\n\n"
+                         "［はい］残りだけ（成功した件は前回の記録を残す）\n"
                          "［いいえ］明細の最初から\n"
                          "［キャンセル］やめる")
             + " Icon: Display.Icon.Question Buttons: Display.Buttons.YesNoCancel "
@@ -2772,7 +2814,7 @@ def _robin_retry_ask(id_col: str, caps: list, res_name: str) -> list:
             f"{i4}IF RetryAns = {_robin_str('Yes')} THEN",
             f"{i4}    SET RetryMode TO True",
             f"{i4}    File.WriteText File: LogFile TextToWrite: "
-            + _robin_str("再実行：前回の失敗 %PrevNg% 件・未実行 %PrevUndone% 件だけ流す")
+            + _robin_str("再実行：前回の成功 %PrevOkN% 件を残して、残りを流す（失敗 %PrevNg% 件・未実行 %PrevUndone% 件）")
             + " AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8",
             f"{i4}END",
             f"{i4}IF RetryAns = {_robin_str('Cancel')} THEN",
@@ -2782,11 +2824,16 @@ def _robin_retry_ask(id_col: str, caps: list, res_name: str) -> list:
             f"{i3}END",
             f"{i2}END",
             f"{i1}END",
+            "END",
+            "# 流し始めた印（PAD ごと止まったら、次に流したときに分かる）",
+            "IF Halt = False THEN",
+            f"{i1}File.WriteText File: RunMark TextToWrite: {_robin_str('実行中,')} "
+            "AppendNewLine: True IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8",
             "END"]
     return out
 
 
-def _robin_retry_keep(id_col: str, caps: list, carry_vals: str, ind: str) -> list:
+def _robin_retry_keep(id_col: str, caps: list, carry_vals: str, ind: str, cap_blank: str = "") -> list:
     """再実行のとき、前回「成功」した件は流さずに、前回の記録をそのまま結果 CSV に書く。
 
     結果 CSV は毎回書き直すので、残さないと成功した件の記録（取った要求 ID など）が消える。"""
@@ -2794,6 +2841,16 @@ def _robin_retry_keep(id_col: str, caps: list, carry_vals: str, ind: str) -> lis
     vals = RETRY_FIXED[1:] + [c for c in caps if c not in RETRY_FIXED and c != id_col]
     out = [f"{ind}# 再実行では、前回「成功」した件は流さずに、前回の記録をそのまま残す",
            f"{ind}IF RetryMode THEN",
+           f"{i2}# 前回この件の途中で PAD ごと止まった。EDI で済んでいることがあるので、流さずに「失敗」にする",
+           f"{i2}IF PrevCrash AND RowId = CrashId THEN",
+           f"{i3}SET NgCount TO NgCount + 1",
+           f"{i3}File.WriteText File: ResultFile TextToWrite: $'''%RowId%,%RowKey%,失敗,"
+           "\"前回この件の途中で止まりました。EDI で済んでいるかを確かめてから流し直してください\",,"
+           + cap_blank + "''' "
+           "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8",
+           _robin_log("%RowId% / %RowKey% 前回この件の途中で止まったので、流さずに失敗にしました", i3),
+           f"{i3}NEXT LOOP",
+           f"{i2}END",
            f"{i2}Text.Replace.ReplaceText Text: PrevOkIds TextToFind: {_robin_str(',%RowId%,')} "
            "IgnoreCase: False ReplaceWith: $'''%''%''' ActivateEscapeSequences: False "
            "ComparisonType: Text.TextComparisonType.Ordinal Result=> PrevOkRep",
@@ -3529,6 +3586,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         A(f"SET DetailsFile TO {_robin_under_base(details_path, out_dir)}")
     A("# このフローの結果 CSV。フローごとに名前を分けると、別のフローを流しても上書きされない")
     A(f"SET ResultFile TO {_robin_str('%BaseDir%' + chr(92) + own_res)}")
+    A("# 流している最中の印（1 件ごとに「実行中,ID」、終われば「完了」）。PAD ごと止まったとき、次に流すと分かる")
+    A(f"SET RunMark TO {_robin_str('%BaseDir%' + chr(92) + run_mark_name(own_res))}")
     if xlsx:
         A("# 明細は Excel。「明細」シートの 1 行目を列名として読む")
         A("SET DetailsXlsx TO True")
@@ -4147,7 +4206,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     for _i in range(len(caps)):
         A(f"{inner}SET Cap{_i + 1} TO $''''''")
     A("")
-    L.extend(_robin_retry_keep(id_col, caps, _carry_vals, inner))
+    L.extend(_robin_retry_keep(id_col, caps, _carry_vals, inner, _cap_blank))
     A("")
     # 結果 CSV を明細にする場合も skip 列が無い。判定ごと出さない。
     # 「列が見つかりません」で止まり、原因が分かりにくいため。
@@ -4242,6 +4301,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A(f"{inner}File.WriteText File: LogFile "
       "TextToWrite: $'''[%RecStamp%] %RowId% / %RowKey% 開始''' AppendNewLine: True "
       "IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
+    A(f"{inner}File.WriteText File: RunMark TextToWrite: $'''実行中,%RowId%''' AppendNewLine: True "
+      "IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8")
     A("")
 
     m = 0
@@ -4380,6 +4441,9 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         if make_xls:
             L.extend(_robin_result_xlsx(6 + len(caps) + len(carry)))
         A("")
+    A("# 最後まで来た印（PAD ごと止まらなかった）")
+    A("File.WriteText File: RunMark TextToWrite: $'''完了''' AppendNewLine: True "
+      "IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8")
     A("# 件数。再実行のときは、前回の成功のまま残した件数も出す")
     A(f"SET DoneMsg TO {_robin_str('成功 %OkCount% / 失敗 %NgCount% / スキップ %SkipCount%')}")
     A("IF RetryMode THEN")
