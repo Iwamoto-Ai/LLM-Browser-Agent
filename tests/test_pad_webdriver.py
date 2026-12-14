@@ -1270,7 +1270,7 @@ def test_retry_dialog_asks_and_keeps_previous_success(tmp_path):
         # 聞くのはドライバーを用意する前（ブラウザーが開く前に答えられる）
         ask = lines.index("IF (File.IfFile.Exists File: ResultFile) THEN")
         assert ask < lines.index("IF ProxyAuto THEN")
-        dlg = next(i for i, ln in enumerate(lines) if "Buttons: Display.Buttons.YesNoCancel" in ln)
+        dlg = next(i for i, ln in enumerate(lines) if "ButtonPressed=> RetryAns" in ln)
         assert ask < dlg and "ButtonPressed=> RetryAns" in lines[dlg]
         assert "IF RetryAns = $'''Yes''' THEN" in lines and "IF RetryAns = $'''Cancel''' THEN" in lines
         k = lines.index("IF RetryAns = $'''Yes''' THEN")
@@ -1281,8 +1281,8 @@ def test_retry_dialog_asks_and_keeps_previous_success(tmp_path):
         # ループでは、前回成功した件は前回の記録を書いて次へ
         loop = lines.index("LOOP FOREACH Row IN Rows")
         keep = next(i for i in range(loop, len(lines)) if lines[i] == "IF RetryMode THEN")
-        # 前回この件の途中で止まったら、流さずに「失敗」にする（EDI で済んでいることがある）
-        assert lines[keep + 2] == "IF PrevCrash AND RowId = CrashId THEN"
+        # 前回この件の途中で止まり、済んでいると答えた件は、再実行かどうかに関係なく流さない
+        assert lines.index("IF CrashSkip AND RowId = CrashId THEN") < keep
         keep = next(i for i in range(keep, len(lines)) if "TextToFind: $''',%RowId%,'''" in lines[i]) - 1
         rec = next(i for i in range(keep, len(lines)) if lines[i].startswith("File.WriteText File: ResultFile"))
         assert ',成功,"%PrevV1%","%PrevV2%",%PrevV3%' in lines[rec]
@@ -1948,9 +1948,17 @@ def test_web_calls_wait_longer_and_run_mark(tmp_path):
     assert "%RowId% / %RowKey% 開始" in lines[row - 1]
     end = next(k for k, ln in enumerate(lines) if ln.startswith("File.WriteText File: RunMark TextToWrite: $'''完了'''"))
     assert end > lines.index("System.TerminateProcess.TerminateProcessByName ProcessName: DriverProc")
-    # 再実行では、止まった件を流さずに「失敗」にする（二重に登録しないように）
-    k = lines.index("IF PrevCrash AND RowId = CrashId THEN")
-    assert lines[k - 2] == "IF RetryMode THEN" and lines[k + 4] == "NEXT LOOP"
+    # 止まった件は先に別のダイアログで聞く。［はい］（済んでいる）なら流さずに「成功」で残す
+    # （「スキップ」だと次の再実行で流し直し、二重に登録してしまう）。既定のボタンは［キャンセル］
+    c = next(k for k, ln in enumerate(lines) if "ButtonPressed=> CrashAns" in ln)
+    t = next(k for k, ln in enumerate(lines) if "Title: $'''前回は途中で止まりました'''" in ln)
+    assert t < c and "DefaultButton: Display.DefaultButton.Button3" in lines[c]   # 複数行のメッセージ
+    assert c < next(k for k, ln in enumerate(lines) if "ButtonPressed=> RetryAns" in ln)
+    assert lines[c + 1] == "IF CrashAns = $'''Yes''' THEN" and lines[c + 2] == "SET CrashSkip TO True"
+    k = lines.index("IF CrashSkip AND RowId = CrashId THEN")
+    assert lines[k + 1] == "SET OkCount TO OkCount + 1" and ",成功," in lines[k + 2]
+    assert lines[k + 4] == "NEXT LOOP"
+    assert "Title: $'''前回の続きから流しますか？'''" in txt
     assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
     # 結果ファイル名を変えると、印の名前も変わる
     assert pad.run_mark_name("pad_result_KDDI_2_納入登録.csv") == "pad_result_KDDI_2_納入登録_実行状況.txt"

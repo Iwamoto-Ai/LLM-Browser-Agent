@@ -1192,6 +1192,20 @@ var DL_RENAME_TRIES = 5;
 // _robin_rename_retry と同じ）。落ちた直後はブラウザーがつかんでいることがあるので、1 秒おきに数回試す
 // 明細（CSV）に使う列がそろっているか、繰り返しを始める前に確かめる（pad_webdriver_ref.py の
 // _robin_check_columns と同じ）。1 行目を文字で読み、「,列名,」を消して変わらなければ無い。足りなければ Halt
+// 流し始めのダイアログの文言（CRASH_ASK_MSG / RETRY_ASK_MSG と同じ）。PAD のボタン名は変えられない
+// ので、題名を質問にし、ボタンごとに何が起きるかを先頭をそろえて並べる
+var CRASH_ASK_MSG = "止まった件：%CrashId%\n\n" +
+                    "この件は、EDI などで処理が済んでいますか？\n\n" +
+                    "　［はい］　　　済んでいる → 今回は流さない（結果は「成功」、エビデンスなし）\n" +
+                    "　［いいえ］　　済んでいない → 今回流す\n" +
+                    "　［キャンセル］分からない → 流さずにやめる（確かめてから流し直す）";
+var RETRY_ASK_MSG = "%PrevNote%前回の結果（{res}）\n" +
+                    "　成功 %PrevOkN% 件　失敗 %PrevNg% 件　未実行 %PrevUndone% 件\n\n" +
+                    "　［はい］　　　続きから流す（成功した %PrevOkN% 件はそのまま）\n" +
+                    "　［いいえ］　　最初から全部流す（成功した件も、もう一度流す）\n" +
+                    "　［キャンセル］流さずにやめる";
+var CRASH_DONE_REASON = "前回この件の途中で止まったが、処理は済んでいると確かめた（エビデンスなし）";
+
 // 流し始めに前回の結果 CSV を見て、失敗・未実行の件だけ流し直すかを聞く（_robin_retry_ask と同じ）
 var RETRY_FIXED = ["結果", "理由", "エビデンス", "実行日時"];
 
@@ -1209,11 +1223,13 @@ function robinRetryAsk(idCol, caps, resName) {
              "#   ［はい］その件だけ流す（前回「成功」した件は、前回の記録をそのまま残す）",
              "#   ［いいえ］明細の最初から流す　［キャンセル］流さずにやめる",
              "# 無ければ聞かずに最初から流す。前回の結果の列が今のフローと違うときも聞かない。",
-             "# 前回 PAD ごと止まった（印が「実行中」のまま）ときも聞く。止まった件は、今回は流さずに「失敗」にする",
-             "# （EDI では済んでいることがあり、流すと二重に登録するおそれがあるため）",
+             "# 前回 PAD ごと止まった（印が「実行中」のまま）ときも聞く。止まった件があれば、その件を先に別の",
+             "# ダイアログで聞く（EDI などで済んでいれば流さない。流すと二重に登録するおそれがあるため）。",
+             "# PAD のボタン名は変えられないので、題名を質問にし、ボタンの説明を先頭にそろえて並べる",
              "SET PrevOkIds TO " + robinStr(","),
              "SET KeptCount TO 0",
              "SET PrevCrash TO False",
+             "SET CrashSkip TO False",
              "SET CrashId TO " + robinStr(""),
              "SET PrevNote TO " + robinStr(""),
              "IF (File.IfFile.Exists File: RunMark) THEN",
@@ -1229,16 +1245,28 @@ function robinRetryAsk(idCol, caps, resName) {
              "ComparisonType: Text.TextComparisonType.Ordinal Result=> CrashId",
            i3 + "IF CrashId <> MarkLn THEN",
            i4 + "SET PrevCrash TO True",
-           i4 + "IF CrashId = " + robinStr("") + " THEN",
-           i4 + "    SET PrevNote TO " + robinStr("前回は途中で止まりました（明細の 1 件目に入る前）。\n\n"),
-           i4 + "ELSE",
-           i4 + "    SET PrevNote TO " + robinStr("前回は途中で止まりました（止まった件：%CrashId%）。" +
-                                                "この件は EDI で済んでいるかを確かめてください" +
-                                                "（［はい］のときは流さずに「失敗」にします）。\n\n"),
-           i4 + "END",
+           i4 + "SET PrevNote TO " + robinStr("（前回は途中で止まりました）\n"),
            robinLog("前回は途中で止まりました（止まった件：%CrashId%）", i4),
            i3 + "END",
            i2 + "END",
+           i1 + "END",
+           "END",
+           "# 止まった件があれば、その件を先に聞く",
+           "IF PrevCrash AND CrashId <> " + robinStr("") + " THEN",
+           i1 + "Display.ShowMessageDialog.ShowMessage Title: " + robinStr("前回は途中で止まりました") + " Message: " +
+             robinStr(CRASH_ASK_MSG) +
+             " Icon: Display.Icon.Warning Buttons: Display.Buttons.YesNoCancel " +
+             "DefaultButton: Display.DefaultButton.Button3 IsTopMost: True ButtonPressed=> CrashAns",
+           i1 + "IF CrashAns = " + robinStr("Yes") + " THEN",
+           i1 + "    SET CrashSkip TO True",
+           robinLog("止まった件 %CrashId% は済んでいる → 今回は流さない", i1 + "    "),
+           i1 + "END",
+           i1 + "IF CrashAns = " + robinStr("No") + " THEN",
+           robinLog("止まった件 %CrashId% は済んでいない → 今回流す", i1 + "    "),
+           i1 + "END",
+           i1 + "IF CrashAns = " + robinStr("Cancel") + " THEN",
+           i1 + "    SET Halt TO True",
+           i1 + "    SET HaltReason TO " + robinStr("前回止まった件（%CrashId%）を確かめるため、流すのをやめました"),
            i1 + "END",
            "END");
   out.push("IF Halt = False THEN",
@@ -1293,12 +1321,8 @@ function robinRetryAsk(idCol, caps, resName) {
            i3 + "END",
            i3 + "SET PrevTodo TO PrevNg + PrevUndone",
            i3 + "IF PrevTodo > 0 OR PrevCrash THEN",
-           i4 + "Display.ShowMessageDialog.ShowMessage Title: " + robinStr("前回の結果") + " Message: " +
-             robinStr("%PrevNote%前回の結果（" + resName + "）：成功 %PrevOkN% 件・失敗 %PrevNg% 件・" +
-                      "未実行 %PrevUndone% 件。成功した件を残して、残りを流し直しますか？\n\n" +
-                      "［はい］残りだけ（成功した件は前回の記録を残す）\n" +
-                      "［いいえ］明細の最初から\n" +
-                      "［キャンセル］やめる") +
+           i4 + "Display.ShowMessageDialog.ShowMessage Title: " + robinStr("前回の続きから流しますか？") + " Message: " +
+             robinStr(RETRY_ASK_MSG.split("{res}").join(resName)) +
              " Icon: Display.Icon.Question Buttons: Display.Buttons.YesNoCancel " +
              "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> RetryAns",
            i4 + "IF RetryAns = " + robinStr("Yes") + " THEN",
@@ -1327,18 +1351,19 @@ function robinRetryKeep(idCol, caps, carryVals, ind, capBlank) {
   var i2 = ind + "    ", i3 = ind + "        ", i4 = ind + "            ";
   var Q = "\'\'\'";
   var vals = RETRY_FIXED.slice(1).concat(retryCapCols(idCol, caps));
-  var out = [ind + "# 再実行では、前回「成功」した件は流さずに、前回の記録をそのまま残す",
-             ind + "IF RetryMode THEN",
-             i2 + "# 前回この件の途中で PAD ごと止まった。EDI で済んでいることがあるので、流さずに「失敗」にする",
-             i2 + "IF PrevCrash AND RowId = CrashId THEN",
-             i3 + "SET NgCount TO NgCount + 1",
-             i3 + "File.WriteText File: ResultFile TextToWrite: $" + Q + "%RowId%,%RowKey%,失敗," +
-               "\"前回この件の途中で止まりました。EDI で済んでいるかを確かめてから流し直してください\",," +
+  var out = [ind + "# 前回この件の途中で PAD ごと止まり、済んでいると答えた件は流さない。",
+             ind + "# 「成功」で残す（「スキップ」だと、次の再実行で流し直してしまう）。エビデンスは無い",
+             ind + "IF CrashSkip AND RowId = CrashId THEN",
+             i2 + "SET OkCount TO OkCount + 1",
+             i2 + "File.WriteText File: ResultFile TextToWrite: $" + Q + "%RowId%,%RowKey%,成功," +
+               "\"" + CRASH_DONE_REASON + "\",," +
                (capBlank || "") + Q + " " +
                "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8",
-             robinLog("%RowId% / %RowKey% 前回この件の途中で止まったので、流さずに失敗にしました", i3),
-             i3 + "NEXT LOOP",
-             i2 + "END",
+             robinLog("%RowId% / %RowKey% " + CRASH_DONE_REASON, i2),
+             i2 + "NEXT LOOP",
+             ind + "END",
+             ind + "# 再実行では、前回「成功」した件は流さずに、前回の記録をそのまま残す",
+             ind + "IF RetryMode THEN",
              i2 + "Text.Replace.ReplaceText Text: PrevOkIds TextToFind: " + robinStr(",%RowId%,") +
                " IgnoreCase: False ReplaceWith: $" + Q + "%\'\'%" + Q + " ActivateEscapeSequences: False " +
                "ComparisonType: Text.TextComparisonType.Ordinal Result=> PrevOkRep",
@@ -2815,7 +2840,7 @@ function lintRobin(lines) {
   var knownEnums = {
     "Display.Icon": ["None", "Information", "Warning", "Question"],
     "Display.Buttons": ["OK", "OKCancel", "YesNo", "YesNoCancel"],
-    "Display.DefaultButton": ["Button1", "Button2"],
+    "Display.DefaultButton": ["Button1", "Button2", "Button3"],
     "Web.Method": ["Get", "Post", "Delete"],
     "File.IfFileExists": ["Append", "Overwrite"],
     "File.FileEncoding": ["UTF8", "Unicode"],
