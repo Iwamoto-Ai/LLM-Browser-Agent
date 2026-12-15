@@ -277,7 +277,7 @@ check(batch.loop.some((s) => s.type === "screenshot"), "エビデンス撮影が
 const out = P.buildRobin(batch, { detailsPath: "C:\\temp\\edi2_batch.csv", idCol: "プロジェクト番号",
   outDir: "C:\\temp", browser: "edge", today: { y: 2026, m: 9, d: 1 } });
 check(out.robin.indexOf("var PREFER = true, BLUR = true;") >= 0, "共通 JS にサイトの設定が入っていない");
-check(out.robin.indexOf("SET StepWait TO 15") >= 0, "StepWait が入っていない");
+check(out.robin.indexOf("SET StepWait TO 60") >= 0, "StepWait が入っていない");
 
 // ---------------------------------------------------------------- 5. バッチ定義の埋め込み
 {

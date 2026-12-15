@@ -1030,7 +1030,7 @@ def test_element_steps_retry_until_found(tmp_path):
                           str(tmp_path / "f.robin.txt"), out_dir=r"C:\temp")
     txt = open(out, encoding="utf-8").read()
     lines = txt.splitlines()
-    assert "SET StepWait TO 15" in lines and pad.STEP_WAIT == 15
+    assert "SET StepWait TO 60" in lines and pad.STEP_WAIT == 60
     loops = [ln.strip() for ln in lines
              if ln.strip() == "LOOP WHILE ActFound = False AND ActWaited < StepWait"]
     clicks_and_fills = [ln for ln in lines
@@ -1048,7 +1048,7 @@ def test_element_steps_retry_until_found(tmp_path):
 
 def test_site_settings_precedence():
     """サイトの設定は 指定 → バッチ定義の options → 既定 の順で決まる。"""
-    assert pad.site_settings({}) == {"stepWait": 15, "preferClickable": True,
+    assert pad.site_settings({}) == {"stepWait": 60, "preferClickable": True,
                                      "blurAfterFill": True, "waitIdle": False}
     b = {"options": {"stepWait": 25, "preferClickable": False, "blurAfterFill": False,
                      "waitIdle": True}}
@@ -1057,8 +1057,8 @@ def test_site_settings_precedence():
     assert pad.site_settings(b, 9, True, None, False) == {"stepWait": 9, "preferClickable": True,
                                                           "blurAfterFill": False, "waitIdle": False}
     # 数字でない・0 以下の待ち時間は既定に戻す
-    assert pad.site_settings({"options": {"stepWait": "x"}})["stepWait"] == 15
-    assert pad.site_settings({"options": {"stepWait": 0}})["stepWait"] == 15
+    assert pad.site_settings({"options": {"stepWait": "x"}})["stepWait"] == 60
+    assert pad.site_settings({"options": {"stepWait": 0}})["stepWait"] == 60
 
 
 def test_js_act_flags():
