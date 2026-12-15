@@ -2073,7 +2073,7 @@ function jsonPath(base) {
 
 var WEB_FLAGS = "EncodeRequestBody: False FailOnErrorStatus: False";
 // PAD の「Web サービスを呼び出す」は既定で 30 秒しか待たない（WEB_TIMEOUT と同じ。実機の納入登録で止まった）
-var WEB_TIMEOUT = 120;
+var WEB_TIMEOUT = 180;
 
 function web(url, method, body, resp, status, indent) {
   indent = indent || "";
@@ -2102,9 +2102,12 @@ function robinShot(indent, fileVar) {
     indent + "    IF ShotStatus = 200 THEN",
     indent + "        Variables.ConvertJsonToCustomObject Json: ShotResp CustomObject=> ShotObj",
     indent + "        SET ShotB64 TO ShotObj['value']['data']",
-    indent + "        File.ConvertFromBase64 Base64Text: ShotB64 File: " + fileVar +
+    indent + "        # 画面の切り替わりの最中だと、中身が空で返ることがある。空なら見えている範囲で撮る",
+    indent + "        IF ShotB64 <> " + robinStr("") + " THEN",
+    indent + "            File.ConvertFromBase64 Base64Text: ShotB64 File: " + fileVar +
              " IfFileExists: File.IfExists.Overwrite",
-    indent + "        SET ShotSaved TO True",
+    indent + "            SET ShotSaved TO True",
+    indent + "        END",
     indent + "    END",
     indent + "END",
     indent + "# 全体撮影が使えなかったときは、見えている範囲だけでも残す。",
@@ -2112,10 +2115,42 @@ function robinShot(indent, fileVar) {
     web("ShotUrl", "Get", null, "ShotResp", "ShotStatus", indent + "    "),
     indent + "    Variables.ConvertJsonToCustomObject Json: ShotResp CustomObject=> ShotObj",
     indent + "    SET ShotB64 TO ShotObj['value']",
-    indent + "    File.ConvertFromBase64 Base64Text: ShotB64 File: " + fileVar +
+    indent + "    IF ShotB64 <> " + robinStr("") + " THEN",
+    indent + "        File.ConvertFromBase64 Base64Text: ShotB64 File: " + fileVar +
              " IfFileExists: File.IfExists.Overwrite",
+    indent + "    END",
     indent + "END"
   ];
+}
+
+// エビデンスを撮り、画像のファイルができたかを確かめる（_robin_shot_checked と同じ）。
+// 画面の切り替わりの最中に撮ると、ファイルができないことがあった。2 秒待って撮り直す
+var SHOT_TRIES = 3;
+var SHOT_WARN = "エビデンスを保存できませんでした";
+
+function robinShotChecked(indent) {
+  var i2 = indent + "    ", i3 = indent + "        ", i4 = indent + "            ";
+  var out = [indent + "# 撮ったあとに、画像のファイルができたかを確かめる。できていなければ撮り直す（最大 " + SHOT_TRIES + " 回）",
+             indent + "SET ShotOk TO False",
+             indent + "SET ShotTry TO 0",
+             indent + "LOOP WHILE ShotOk = False AND ShotTry < " + SHOT_TRIES,
+             i2 + "SET ShotTry TO ShotTry + 1"];
+  out = out.concat(robinShot(i2, "ShotPath"));
+  out.push(i2 + "IF (File.IfFile.Exists File: ShotPath) THEN",
+           i3 + "SET ShotOk TO True",
+           i2 + "ELSE",
+           i3 + "IF ShotTry < " + SHOT_TRIES + " THEN",
+           robinLog("[%RecStamp%] %RowId% / %RowKey% エビデンスのファイルができなかったので、" +
+                    "2 秒待って撮り直します（%ShotTry% 回目）", i4),
+           i4 + "WAIT 2",
+           i3 + "END",
+           i2 + "END",
+           indent + "END",
+           indent + "IF ShotOk = False THEN",
+           i2 + "SET ShotWarn TO " + robinStr(SHOT_WARN),
+           robinLog("[%RecStamp%] %RowId% / %RowKey% " + SHOT_WARN, i2),
+           indent + "END");
+  return out;
 }
 
 // フォルダー内のファイル取得。並べ替えの列挙は Folder.SortBy.○○（実機確認済み）
@@ -4207,7 +4242,10 @@ function buildRobin(batch, opt) {
   var capBlank = new Array(caps.length + 1).join(",") + carryVals;
   var capVals = caps.map(function (c, i) { return ",%Cap" + (i + 1) + "%"; }).join("") + carryVals;
   // 成功の行の理由。共有フォルダに置けなかったときだけ、そのことが入る
-  var okReason = share ? '"%ShareWarn%"' : "";
+  // 成功の理由：共有フォルダに置けなかった・エビデンスを保存できなかった、を残す
+  var hasShot = loopSteps.some(function (st) { return st.type === "screenshot"; });
+  var okParts = (share ? "%ShareWarn%" : "") + (hasShot ? "%ShotWarn%" : "");
+  var okReason = okParts ? '"' + okParts + '"' : "";
   A("#           明細CSV: " + mcsv);
   A("#           BaseDir: " + outDir);
   A("#           エビデンス名: " + shotFmt(shotName));
@@ -5002,6 +5040,7 @@ function buildRobin(batch, opt) {
   shotColsExpand(shotName, "ShotName", inner, cols).forEach(function (ln) { A(ln); });
   A(inner + "SET ShotPath TO $'''%ShotDir%\\\\%ShotName%.png'''");
   A(inner + "SET FailShot TO $'''%ShotDir%\\\\fail_%ShotName%.png'''");
+  if (hasShot) { A(inner + "SET ShotWarn TO " + robinStr("")); }
   if (dlOnly) {
     A(inner + "# 画面を撮らないフローなので、エビデンスの列には落ちてきたファイルの場所を入れる");
     A(inner + "SET EvPath TO " + robinStr(""));
@@ -5025,7 +5064,7 @@ function buildRobin(batch, opt) {
       A(inner + "# WebDriver に撮らせるとページの表示領域だけが写る。");
       A(inner + "# デスクトップや他ウィンドウは写らず、フォーカスにも依存しない。");
       A(inner + "# 逆にスクロールしないと見えない範囲は写らない点に注意。");
-      L = L.concat(robinShot(inner, "ShotPath"));
+      L = L.concat(robinShotChecked(inner));
       if (share && share.shots) { L = L.concat(robinShareCopy("ShotPath", "ShotPath", inner)); }
       A("");
       continue;

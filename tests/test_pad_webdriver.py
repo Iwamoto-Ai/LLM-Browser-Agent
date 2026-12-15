@@ -1934,7 +1934,7 @@ def test_web_calls_wait_longer_and_run_mark(tmp_path):
     txt = open(out, encoding="utf-8").read()
     lines = [ln.strip() for ln in txt.split("\n")]
     web = [ln for ln in lines if ln.startswith("Web.InvokeWebService.InvokeWebService ")]
-    assert web and all(" ConnectionTimeout: 120 EncodeRequestBody: False " in ln for ln in web)
+    assert web and all(" ConnectionTimeout: 180 EncodeRequestBody: False " in ln for ln in web)
     assert "SET RunMark TO $'''%BaseDir%\\\\pad_result_実行状況.txt'''" in lines
     # 前回の印が「実行中,ID」なら、止まった件の ID を取り出して聞く
     i = lines.index("IF (File.IfFile.Exists File: RunMark) THEN")
@@ -1981,6 +1981,32 @@ def test_robin_copied_from_pad_designer(tmp_path):
     assert pad.pad_copy_normalize('C:\\\\temp \\"a\\"') == 'C:\\\\temp "a"'
 
 
+def test_evidence_retaken_when_file_missing(tmp_path):
+    """撮ったあとに画像のファイルができたかを確かめ、できていなければ 2 秒待って撮り直す（最大 3 回）。
+    チームメンバーの PC で、PAD は止まらないのに画像のファイルができないことがあった。
+    それでもできなければ、件は「成功」のまま理由に残す（失敗にすると再実行で二重に登録する）。"""
+    out = pad.write_robin(load_recording(_RICH), r"C:\temp\d.csv", "番号", str(tmp_path / "r.robin.txt"))
+    txt = open(out, encoding="utf-8").read()
+    lines = [ln.strip() for ln in txt.split("\n")]
+    k = lines.index("LOOP WHILE ShotOk = False AND ShotTry < 3")
+    chk = lines.index("IF (File.IfFile.Exists File: ShotPath) THEN", k)
+    assert "File: ShotPath IfFileExists" in "".join(lines[k:chk])          # 撮るのはループの中
+    assert lines[chk + 3] == "IF ShotTry < 3 THEN" and lines[chk + 5] == "WAIT 2"
+    assert "SET ShotWarn TO $'''エビデンスを保存できませんでした'''" in lines
+    assert "SET ShotWarn TO $''''''" in lines                               # 1 件ごとに空に戻す
+    ok = next(ln for ln in lines if ",成功," in ln and "%RecStamp%" in ln)
+    assert ',成功,"%ShotWarn%","%ShotPath%"' in ok
+    # 中身が空で返ったら、ファイルに書かない（見えている範囲で撮り直す）
+    assert lines.count("IF ShotB64 <> $'''''' THEN") >= 2
+    # 失敗のときの画像は撮り直さない（今までどおり）
+    assert txt.count("LOOP WHILE ShotOk = False") == 1
+    assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
+    # 撮らないフローには入らない
+    b = load_recording(_RICH)
+    b["loop"] = [st for st in b["loop"] if st["type"] != "screenshot"]
+    assert "ShotWarn" not in _robin_no_embed(b, tmp_path)
+
+
 def test_share_folder_copy(tmp_path):
     """共有フォルダ（Box Drive・OneDrive など）へのコピー。書き方は実機の Box Drive で確かめた
     （フォルダーが存在する場合・ファイルのコピー）。置けなくても件は成功のまま、理由と列に残す。"""
@@ -2003,7 +2029,7 @@ def test_share_folder_copy(tmp_path):
     head = next(ln for ln in lines if "結果,理由,エビデンス,実行日時" in ln)
     assert ",共有フォルダ'''" in head
     ok = next(ln for ln in lines if ",成功," in ln and "%RecStamp%" in ln)
-    assert ',成功,"%ShareWarn%","%ShotPath%"' in ok
+    assert ',成功,"%ShareWarn%%ShotWarn%","%ShotPath%"' in ok
     # コピーはエビデンスとダウンロード。確かめで外れた（_NG）ファイルは置かない
     assert sum(ln.startswith("File.Copy Files: ShotPath Destination: ShareDir") for ln in lines) >= 1
     copies = [i for i, ln in enumerate(lines) if ln.startswith("File.Copy Files: DlRenamed Destination: ShareDir")]
