@@ -2343,10 +2343,20 @@ def _first_from_note(cands: list, note: str) -> list:
     return [head] + [c for c in cands if c != head]
 
 
+def pad_copy_normalize(text: str) -> str:
+    """PAD のデザイナーからコピーした Robin を、変換器が書いた形に戻す。
+
+    PAD はコピーするとき、文字列 $'''…''' の中の「"」を「\\"」と書き出す（実機で確かめた）。
+    そのままでは ActBody の JSON が読めず、操作が 1〜2 個しか戻らなかった。
+    変換器は文字列の中に「\\"」を書かない（「\\」は「\\\\」と書く）ので、「\\\\」以外の「\\"」を「"」に戻す。"""
+    return re.sub(r'(?<!\\)((?:\\\\)*)\\"', r'\1"', str(text))
+
+
 def parse_robin(text: str):
     """Robin を読み解いてバッチ定義を組み立てる。戻り値は (batch, notes)。
 
     読み解けないときは batch が None。notes は「戻せなかったもの」などの説明。"""
+    text = pad_copy_normalize(text)
     lines = [ln.strip() for ln in str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")]
     if not any(_RX_ACT.match(ln) for ln in lines):
         return None, ["この変換器で作った Robin ではないようです（操作の行が見つかりません）"]
@@ -3345,6 +3355,7 @@ def robin_to_batch(text: str, use_embedded: bool = False):
 
     戻り値は (batch, how, notes)。how は "embed"（埋め込み）/ "edited"（埋め込みに
     手直しを反映）/ "parse"（読み解き）/ ""（どちらもできなかった）。"""
+    text = pad_copy_normalize(text)
     got, why = extract_batch_from_robin(text)
     if got is not None:
         parsed, _ = parse_robin(text)

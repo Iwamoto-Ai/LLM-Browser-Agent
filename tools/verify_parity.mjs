@@ -215,6 +215,12 @@ for (const c of cases) {
     const edited = lines.map((l, i) => (i === k ? l.split('[["').join('[["#edited", "') : l))
       .join("\n").split("# ここまで来たら成功").join("WAIT 3\n# ここまで来たら成功")
       .split("SET TargetUrl TO $\'\'\'").join("SET TargetUrl TO $\'\'\'https://edited.example.com/?");
+    // PAD のデザイナーからコピーし直した形（文字列の中の「"」が「\\"」になる）
+    const padCopy = (t) => t.split("\n").map((l) => (l.indexOf("$\'\'\'") >= 0 ? l.split('"').join('\\"') : l)).join("\n");
+    robins.push({ name: b + "（PAD からコピー）", text: padCopy(txt), sameAs: txt });
+    robins.push({ name: b + "（PAD からコピー・埋め込みなし）",
+                  text: padCopy(txt.split("\n# ---------- 元のバッチ定義")[0]),
+                  sameAs: txt.split("\n# ---------- 元のバッチ定義")[0] });
     robins.push({ name: b + "（PAD で手直し）", text: edited, useEmbedded: false });
     robins.push({ name: b + "（PAD で手直し・埋め込みを使う）", text: edited, useEmbedded: true });
   }
@@ -230,6 +236,12 @@ for (const c of cases) {
     const pyNotes = pyOut.split(/\r?\n/).filter((l) => l.indexOf("  ・") === 0).map((l) => l.slice(3));
     const want = JSON.stringify(JSON.parse(fs.readFileSync(dst, "utf8"))) + "\n" + pyNotes.join("\n");
     const got = JSON.stringify(js.batch) + "\n" + js.notes.join("\n");
+    // PAD からコピーした形は、コピーする前と同じものが取り出せること
+    if (r.sameAs !== undefined) {
+      const orig = PadConvert.robinToBatch(r.sameAs, false);
+      const o2 = JSON.stringify(orig.batch) + "\n" + orig.notes.join("\n");
+      if (o2 !== got) { ng++; console.log("NG  PAD からコピーした形で取り出しが変わる:", r.name + "\n  元: " + o2.slice(0, 300) + "\n  写: " + got.slice(0, 300)); }
+    }
     if (got === want) { console.log("OK  Robin からの取り出しが一致:", r.name); }
     else { ng++; console.log("NG  Robin からの取り出しが不一致:", r.name + "\n  py: " + want.slice(0, 300) + "\n  js: " + got.slice(0, 300)); }
   }

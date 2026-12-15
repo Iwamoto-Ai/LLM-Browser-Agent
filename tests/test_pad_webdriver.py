@@ -1964,6 +1964,23 @@ def test_web_calls_wait_longer_and_run_mark(tmp_path):
     assert pad.run_mark_name("pad_result_KDDI_2_納入登録.csv") == "pad_result_KDDI_2_納入登録_実行状況.txt"
 
 
+def test_robin_copied_from_pad_designer(tmp_path):
+    """PAD のデザイナーからコピーした Robin は、文字列の中の「"」が「\\"」になる（実機で確かめた）。
+    以前はそのまま読んでいて、バッチ定義に操作が 1〜2 個しか戻らなかった。"""
+    out = pad.write_robin(load_recording(_RICH), r"C:\temp\d.csv", "番号", str(tmp_path / "r.robin.txt"))
+    txt = open(out, encoding="utf-8").read()
+    def pad_copy(t):
+        return "\n".join(ln.replace('"', '\\"') if "$'''" in ln else ln for ln in t.split("\n"))
+    want = pad.robin_to_batch(txt)
+    assert want[1] == "embed"
+    assert pad.robin_to_batch(pad_copy(txt)) == want                  # 埋め込みあり
+    plain = txt.split("\n# ---------- 元のバッチ定義")[0]
+    assert pad.robin_to_batch(pad_copy(plain)) == pad.robin_to_batch(plain)   # 埋め込みなし
+    assert len(pad.robin_to_batch(pad_copy(plain))[0]["loop"]) == len(want[0]["loop"])
+    # 「\\」（バックスラッシュそのもの）の後ろの「"」は触らない
+    assert pad.pad_copy_normalize('C:\\\\temp \\"a\\"') == 'C:\\\\temp "a"'
+
+
 def test_share_folder_copy(tmp_path):
     """共有フォルダ（Box Drive・OneDrive など）へのコピー。書き方は実機の Box Drive で確かめた
     （フォルダーが存在する場合・ファイルのコピー）。置けなくても件は成功のまま、理由と列に残す。"""
