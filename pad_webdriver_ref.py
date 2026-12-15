@@ -1333,7 +1333,8 @@ def _json_path(base: str) -> str:
 
 
 # 要素が見つかるまで待つ上限（秒）。生成物の StepWait になる。
-STEP_WAIT = 15
+# 要素が見つかるまで待つ上限（秒）。15 秒では足りないことがあった（実機）ので 60 秒に
+STEP_WAIT = 60
 
 # サイトの設定（バッチ定義の options に保存する。PC ではなくサイトに紐づく）
 SITE_DEFAULTS = {"stepWait": STEP_WAIT, "preferClickable": True, "blurAfterFill": True,

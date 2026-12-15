@@ -696,7 +696,7 @@ SET ShotNameFmt TO $'''【注文受諾】@ID@_〇〇株式会社'''
     "idCol": "プロジェクト番号",
     "browser": "edge",
     "detailsFromResult": true,
-    "stepWait": 15,
+    "stepWait": 60,
     "preferClickable": true,
     "blurAfterFill": true,
     "waitIdle": false,
@@ -872,7 +872,7 @@ ID 列 (--id-column)： 　プロジェクト番号
 共有フォルダが見つからないとき：　3 秒待って確かめ直す（最大 5 回）
 ☐ 流し始めに、全件の共有フォルダを確かめる（ブラウザーを開く前）
 ［サイトの設定］
-要素が見つかるまで待つ：　最大 15 秒
+要素が見つかるまで待つ：　最大 60 秒
 同じ目印が複数あるとき：　☑ リンク・ボタンなど押して動く要素を優先する
 入力のあと：　☑ フォーカスを外す（Oracle など、外したときに確定するサイト向け）
 操作の前に：　☐ 画面が落ち着くまで待つ（値を入れると少しあとに自動で送信する EDI 向け）
@@ -2254,7 +2254,7 @@ python pad_webdriver_ref.py --batch recordings/edi2_practice_batch.json `
 | `--proxy-auto` / `--no-proxy-auto` | Windows のプロキシ設定に合わせる（既定オン） |
 | `--proxy` | 手の設定のプロキシ `host:port`。`--proxy-auto` のときは、自動で決められない場合にだけ使う |
 | `--max-items` | `SET MaxItems`（既定 1） |
-| `--step-wait` | 要素が見つかるまで待つ上限（秒）。既定はバッチ定義の `options.stepWait`、無ければ 15 |
+| `--step-wait` | 要素が見つかるまで待つ上限（秒）。既定はバッチ定義の `options.stepWait`、無ければ 60（以前は 15。足りないことがあった） |
 | `--prefer-clickable` / `--no-prefer-clickable` | 目印に合う要素が複数あるとき押せる要素を優先（既定はバッチ定義の `options`、無ければオン） |
 | `--blur-after-fill` / `--no-blur-after-fill` | 入力のあとフォーカスを外す（既定はバッチ定義の `options`、無ければオン） |
 | `--wait-idle` / `--no-wait-idle` | 各操作の前に、画面が落ち着くまで待つ（既定はバッチ定義の `options.waitIdle`、無ければオフ） |

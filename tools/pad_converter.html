@@ -225,7 +225,7 @@
   <div class="subhead">サイトの設定</div>
   <div class="hint">サイトに合わせる設定。既定は「画面が落ち着くまで待つ」だけオフで、ほかはオン。合わないサイトだけ変える。</div>
   <div><label for="stepWait">要素が見つかるまで待つ</label>
-    最大 <input type="number" id="stepWait" value="15" min="1" step="1"> 秒
+    最大 <input type="number" id="stepWait" value="60" min="1" step="1"> 秒
     <span class="hint">画面の切り替わりが遅いサイトは増やす</span></div>
   <div><label for="preferClickable">同じ目印が複数あるとき</label>
     <label class="inline"><input type="checkbox" id="preferClickable" checked>
@@ -778,7 +778,8 @@ function shotColsExpand(shot, varName, indent, cols) {
 }
 
 // 要素が見つかるまで待つ上限（秒）。生成物の StepWait になる。
-var STEP_WAIT = 15;
+// 要素が見つかるまで待つ上限（秒）。15 秒では足りないことがあった（実機）ので 60 秒に
+var STEP_WAIT = 60;
 
 // サイトの設定（バッチ定義の options に保存する。PC ではなくサイトに紐づく）
 var SITE_DEFAULTS = { stepWait: STEP_WAIT, preferClickable: true, blurAfterFill: true, waitIdle: false };
@@ -5257,6 +5258,7 @@ root.PadConvert = {
   carryCols: carryCols,
   flowSummary: flowSummary,
   padCopyNormalize: padCopyNormalize,
+  STEP_WAIT: STEP_WAIT,
   shotFmt: shotFmt,
   checkOf: checkOf,
   batchToSteps: batchToSteps,
@@ -5515,7 +5517,8 @@ root.PadConvert = {
     $("sourceResult").value = o.sourceResult || "";
     $("carryCols").value = o.carryCols || "";
     $("resultNameWarn").hidden = true; $("sourceResultWarn").hidden = true;
-    if (o.stepWait !== undefined && $("stepWait")) { $("stepWait").value = o.stepWait; }
+    // 入っていなければ既定（前に読み込んだフローの値を残さない）
+    if ($("stepWait")) { $("stepWait").value = o.stepWait !== undefined ? o.stepWait : PadConvert.STEP_WAIT; }
     SITE_CHECKS.forEach(function (k) {
       if (o[k] !== undefined && $(k)) { $(k).checked = !!o[k]; }
     });
@@ -6269,6 +6272,7 @@ root.PadConvert = {
     $("shareFolderWarn").hidden = true;
     $("resultName").value = ""; $("sourceResult").value = ""; $("carryCols").value = "";
     $("shareWait").value = 3; $("shareTries").value = 5; $("shareCheck").checked = false;
+    $("stepWait").value = PadConvert.STEP_WAIT;
     $("resultNameWarn").hidden = true; $("sourceResultWarn").hidden = true;
     show("ok", "最初からやり直せます。PAD 実行 PC の設定はそのまま残してあります。");
   });
