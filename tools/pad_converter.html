@@ -3102,7 +3102,16 @@ function firstFromNote(cands, note) {
 function startsWith(s, p) { return s.indexOf(p) === 0; }
 
 // Robin を読み解いてバッチ定義を組み立てる。{ batch, notes }。読めなければ batch が null。
+// PAD のデザイナーからコピーした Robin を、変換器が書いた形に戻す（pad_copy_normalize と同じ）。
+// PAD はコピーするとき、文字列の中の「"」を「\"」と書き出す。そのままでは ActBody の JSON が読めず、
+// 操作が 1〜2 個しか戻らなかった。「\\」（バックスラッシュそのもの）の後ろの「"」は触らない
+function padCopyNormalize(text) {
+  return String(text).replace(/(^|[^\\])((?:\\\\)*)\\"/g, function (_m, pre, pairs) { return pre + pairs + '"'; })
+    .replace(/(^|[^\\])((?:\\\\)*)\\"/g, function (_m, pre, pairs) { return pre + pairs + '"'; });
+}
+
 function parseRobin(text) {
+  text = padCopyNormalize(text);
   var lines = String(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n")
     .map(function (l) { return l.trim(); });
   if (!lines.some(function (l) { return RX_ACT.test(l); })) {
@@ -3599,6 +3608,7 @@ function mergeEdited(embedded, oldB, parsed, diffs) {
 // 埋め込みがあるときは、PAD で手直しされていないかを比べる。手直しがあれば手直し後の形を返す
 // （useEmbedded なら埋め込みのまま）。embedded には、比べたときの埋め込み（直す前）も入れる。
 function robinToBatch(text, useEmbedded) {
+  text = padCopyNormalize(text);
   var got = extractBatchFromRobin(text);
   if (got.batch) {
     var parsed = parseRobin(text).batch;
@@ -5246,6 +5256,7 @@ root.PadConvert = {
   resultFiles: resultFiles,
   carryCols: carryCols,
   flowSummary: flowSummary,
+  padCopyNormalize: padCopyNormalize,
   shotFmt: shotFmt,
   checkOf: checkOf,
   batchToSteps: batchToSteps,
