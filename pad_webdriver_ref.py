@@ -1509,8 +1509,8 @@ def _safe_comment(text: str, cols: list) -> str:
 _WEB_FLAGS = "EncodeRequestBody: False FailOnErrorStatus: False"
 # PAD の「Web サービスを呼び出す」は既定で 30 秒しか待たない。EDI の登録のあとなど、ブラウザーが
 # 画面の読み込みに 30 秒以上かかると、その呼び出しが時間切れになって PAD ごと止まった（実機の納入登録）。
-# ボタンは押し直さない（二重登録になる）ので、待ち時間そのものを延ばす。書き方は実機の PAD で確かめた
-WEB_TIMEOUT = 120
+# ボタンは押し直さない（二重登録になる）ので、待ち時間そのものを延ばす（120 秒でも環境によって足りないおそれがあり、念のため 180 秒）。書き方は実機の PAD で確かめた
+WEB_TIMEOUT = 180
 
 
 def _web(url: str, method: str, body: str, resp: str, status: str,
@@ -1546,9 +1546,12 @@ def _robin_shot(indent: str, file_var: str) -> list:
         f"{indent}        Variables.ConvertJsonToCustomObject Json: ShotResp "
         f"CustomObject=> ShotObj",
         f"{indent}        SET ShotB64 TO ShotObj['value']['data']",
-        f"{indent}        File.ConvertFromBase64 Base64Text: ShotB64 File: {file_var} "
+        f"{indent}        # 画面の切り替わりの最中だと、中身が空で返ることがある。空なら見えている範囲で撮る",
+        f"{indent}        IF ShotB64 <> {_robin_str('')} THEN",
+        f"{indent}            File.ConvertFromBase64 Base64Text: ShotB64 File: {file_var} "
         f"IfFileExists: File.IfExists.Overwrite",
-        f"{indent}        SET ShotSaved TO True",
+        f"{indent}            SET ShotSaved TO True",
+        f"{indent}        END",
         f"{indent}    END",
         f"{indent}END",
         f"{indent}# 全体撮影が使えなかったときは、見えている範囲だけでも残す。",
@@ -1557,10 +1560,47 @@ def _robin_shot(indent: str, file_var: str) -> list:
         f"{indent}    Variables.ConvertJsonToCustomObject Json: ShotResp "
         f"CustomObject=> ShotObj",
         f"{indent}    SET ShotB64 TO ShotObj['value']",
-        f"{indent}    File.ConvertFromBase64 Base64Text: ShotB64 File: {file_var} "
+        f"{indent}    IF ShotB64 <> {_robin_str('')} THEN",
+        f"{indent}        File.ConvertFromBase64 Base64Text: ShotB64 File: {file_var} "
         f"IfFileExists: File.IfExists.Overwrite",
+        f"{indent}    END",
         f"{indent}END",
     ]
+
+
+SHOT_TRIES = 3
+SHOT_WARN = "エビデンスを保存できませんでした"
+
+
+def _robin_shot_checked(indent: str) -> list:
+    """エビデンスを撮り、画像のファイルができたかを確かめる。できていなければ 2 秒待って撮り直す。
+
+    チームメンバーの PC で、画面の切り替わりの最中に撮ると、PAD は止まらないのに画像の
+    ファイルができないことがあった（中身が空で返る）。最大 SHOT_TRIES 回撮り直し、それでも
+    できなければ、件は「成功」のまま理由に残す（登録は済んでいるので、失敗にすると
+    再実行で二重に登録してしまう）。撮り直したことは進捗ログに残す。"""
+    i2, i3, i4 = indent + "    ", indent + "        ", indent + "            "
+    out = [f"{indent}# 撮ったあとに、画像のファイルができたかを確かめる。できていなければ撮り直す（最大 {SHOT_TRIES} 回）",
+           f"{indent}SET ShotOk TO False",
+           f"{indent}SET ShotTry TO 0",
+           f"{indent}LOOP WHILE ShotOk = False AND ShotTry < {SHOT_TRIES}",
+           f"{i2}SET ShotTry TO ShotTry + 1"]
+    out += _robin_shot(i2, "ShotPath")
+    out += [f"{i2}IF (File.IfFile.Exists File: ShotPath) THEN",
+            f"{i3}SET ShotOk TO True",
+            f"{i2}ELSE",
+            f"{i3}IF ShotTry < {SHOT_TRIES} THEN",
+            _robin_log("[%RecStamp%] %RowId% / %RowKey% エビデンスのファイルができなかったので、"
+                       "2 秒待って撮り直します（%ShotTry% 回目）", i4),
+            f"{i4}WAIT 2",
+            f"{i3}END",
+            f"{i2}END",
+            f"{indent}END",
+            f"{indent}IF ShotOk = False THEN",
+            f"{i2}SET ShotWarn TO {_robin_str(SHOT_WARN)}",
+            _robin_log("[%RecStamp%] %RowId% / %RowKey% " + SHOT_WARN, i2),
+            f"{indent}END"]
+    return out
 
 
 def _capture_names(batch: dict) -> list:
@@ -3509,7 +3549,10 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     _cap_blank = "," * len(caps) + _carry_vals
     _cap_vals = "".join(f",%Cap{i + 1}%" for i in range(len(caps))) + _carry_vals
     # 成功の行の理由。共有フォルダに置けなかったときだけ、そのことが入る
-    _ok_reason = '"%ShareWarn%"' if share else ""
+    # 成功の理由：共有フォルダに置けなかった・エビデンスを保存できなかった、を残す
+    has_shot = any(s.get("type") == "screenshot" for s in loop_steps)
+    _ok_parts = ("%ShareWarn%" if share else "") + ("%ShotWarn%" if has_shot else "")
+    _ok_reason = f'"{_ok_parts}"' if _ok_parts else ""
     _mkeys = " ／ ".join(key_cols[1:]) if len(key_cols) > 1 else "なし"
     A(f"# タイトル: {_mtitle}")
     A(f"# 処理内容：明細 1 件につき {_mloop} 操作を繰り返す"
@@ -4332,6 +4375,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         A(_ln)
     A(f"{inner}SET ShotPath TO $'''%ShotDir%\\\\%ShotName%.png'''")
     A(f"{inner}SET FailShot TO $'''%ShotDir%\\\\fail_%ShotName%.png'''")
+    if has_shot:
+        A(f"{inner}SET ShotWarn TO {_robin_str('')}")
     if dl_only:
         A(f"{inner}# 画面を撮らないフローなので、エビデンスの列には落ちてきたファイルの場所を入れる")
         A(f"{inner}SET EvPath TO {_robin_str('')}")
@@ -4357,7 +4402,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
             A(f"{inner}# WebDriver に撮らせるとページの表示領域だけが写る。")
             A(f"{inner}# デスクトップや他ウィンドウは写らず、フォーカスにも依存しない。")
             A(f"{inner}# 逆にスクロールしないと見えない範囲は写らない点に注意。")
-            L.extend(_robin_shot(inner, "ShotPath"))
+            L.extend(_robin_shot_checked(inner))
             if share and share["shots"]:
                 L.extend(_robin_share_copy("ShotPath", "ShotPath", inner))
             A("")
