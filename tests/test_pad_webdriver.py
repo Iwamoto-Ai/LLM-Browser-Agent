@@ -2007,6 +2007,77 @@ def test_evidence_retaken_when_file_missing(tmp_path):
     assert "ShotWarn" not in _robin_no_embed(b, tmp_path)
 
 
+def test_press_key_and_cross_site_frame(tmp_path):
+    """Enter キー（press）は WebDriver の /actions で本物のキー入力として送る（Salesforce の検索窓）。
+    別のサイトの埋め込み画面（Box など。録画の target が埋め込み画面の URL）は、ページの外の
+    JavaScript から読めないので、WebDriver で画面の中へ切り替えてから操作し、元に戻す。"""
+    b = load_recording(_RICH)
+    b["loop"] = [
+        {"type": "change", "value": "{{番号}}", "selectors": [["aria/検索..."]], "typeKeys": True},
+        {"type": "press", "key": "Enter", "selectors": [["aria/検索..."]]},
+        {"type": "capture", "name": "商談名", "selectors": [["[data-testid=item-list-breadcrumb-list] h1"]],
+         "frame": [0], "crossFrame": True, "frameHost": "app.box.com"},
+        {"type": "click", "selectors": [["aria/概要"]]},
+    ]
+    out = pad.write_robin(b, r"C:\temp\d.csv", "番号", str(tmp_path / "r.robin.txt"))
+    txt = open(out, encoding="utf-8").read()
+    lines = [ln.strip() for ln in txt.split("\n")]
+    assert "SET ActionsUrl TO $'''%DriverUrl%/session/%SessionId%/actions'''" in lines
+    assert "SET FrameUrl TO $'''%DriverUrl%/session/%SessionId%/frame'''" in lines
+    k = next(i for i, ln in enumerate(lines) if ln.startswith("SET KeyBody TO $'''"))
+    assert '"value": "\\\\uE007"' in lines[k]                   # Robin では \\ が 1 文字の \ になる
+    assert lines[k + 1].startswith("Web.InvokeWebService.InvokeWebService Url: ActionsUrl Method: Web.Method.Post")
+    # 値はキー入力として打ち込む：共通 JS が作ったキーの並びを /actions へ送る
+    ti = lines.index("# 値をキー入力として打ち込む（画面が JavaScript で入れた値を受け付けないため）")
+    assert '"args": [["aria/検索..."], "typeKeys", "%Col1%"]' in lines[ti + 2]
+    kb = lines.index("SET KeyBody TO ActObj['value']['text']")
+    assert ti < kb and lines[kb + 1].startswith("Web.InvokeWebService.InvokeWebService Url: ActionsUrl")
+    # 先に入力欄へフォーカスを合わせてから送る（click() ではフォーカスが移らず、キーが届かない）
+    pb = lines[lines.index("# Enter キーを押す（キーボードの操作として送る）") + 2]
+    assert pb.startswith("SET ActBody") and '"args": [["aria/検索..."], "focus", ""]' in pb
+    # 埋め込み画面の中へ切り替え（遅れて出るので待つ）→ 読み取り → 元の画面へ戻る
+    fi = lines.index("# 埋め込み画面（別のサイト）の中へ切り替える frame=[0] host=app.box.com")
+    assert lines[fi + 6] == "LOOP WHILE FrameOk = False AND FrameWaited < StepWait"
+    # WebDriver では中へ切り替えられない（Salesforce の画面の中の Box）ので、アドレスを取り出して開き直す
+    fb = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET FindBody TO"))
+    assert lines[fb] == "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"app.box.com\", %CdpTgtResp%, %CdpTgtBefore%]}'''"
+    # Box のアドレスは、ブラウザーの管理情報（CDP の Target.getTargets）から取る（埋め込み画面の中身は読めないため）
+    assert lines[fb - 5] == "SET CdpTgtBody TO $'''{\"cmd\": \"Target.getTargets\", \"params\": {}}'''"
+    assert lines[fb - 4].startswith("Web.InvokeWebService.InvokeWebService Url: CdpUrl")
+    # 前の件の Box の画面と見分けるため、直前の手順の前に今ある埋め込み画面を控える
+    sn = lines.index("# 次の手順で開く埋め込み画面を見分けるため、今ある埋め込み画面を控えておく")
+    assert "Response=> CdpTgtBefore" in lines[sn + 2]
+    assert sn < lines.index("# Enter キーを押す（キーボードの操作として送る）") < fi
+    assert "SET CdpTgtBefore TO $'''null'''" in lines[:sn]
+    assert "SET FrameSrc TO FindObj['value']['url']" in lines
+    go = lines.index("SET FrameGo TO $'''{\"url\": \"%FrameSrc%\"}'''")
+    assert lines[go + 1].startswith("Web.InvokeWebService.InvokeWebService Url: GoUrl")
+    js = "".join(ln.split("$'''", 1)[1][:-3].replace("%FrameFindJs%", "", 1)
+                 for ln in lines if ln.startswith("SET FrameFindJs TO"))
+    assert js == pad.FRAME_FIND_JS and all(len(ln) < 140 for ln in lines if ln.startswith("SET FrameFindJs"))
+    # 開けなければ理由を添えて失敗にする。アドレス（ログイン用の文字が入る）はログに書かない
+    ng = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET RowError TO $'''埋め込み画面（app.box.com）"))
+    assert "%FrameHosts%" in lines[ng] and lines[ng + 2] == "IF RowError <> $'''''' THEN"
+    assert not any("%FrameSrc%" in ln for ln in lines if "LogFile" in ln or "ResultFile" in ln)
+    cap = next(i for i, ln in enumerate(lines) if ln.startswith("# 画面に出た値を読み取って、結果 CSV の「商談名」"))
+    back = [i for i, ln in enumerate(lines) if ln == "# 埋め込み画面から元の画面へ戻る"]
+    assert fi < cap < back[1] < next(i for i, ln in enumerate(lines) if ln.endswith("click aria/概要"))
+    assert back[0] < fi                                         # 1 件ごとに、いちばん外の画面から始める
+    # 開き直した画面からは、ブラウザーの「戻る」で元の画面へ戻る
+    assert lines[back[1] + 3].startswith("Web.InvokeWebService.InvokeWebService Url: BackUrl")
+    lv = lines.index("# 前の件が app.box.com の画面で止まっていたら、ブラウザーの「戻る」で元の画面へ戻る")
+    assert back[0] < lv < fi
+    # 中では JavaScript にフレームを渡さない（切り替えた画面がいちばん外になる）
+    body = next(ln for ln in lines[cap:back[1]] if ln.startswith("SET ActBody"))
+    assert '"args": [["[data-testid=item-list-breadcrumb-list] h1"], "text", ""]' in body
+    assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
+    got, _ = pad.parse_robin(txt.split("\n# ---------- 元のバッチ定義")[0])
+    assert got["loop"] == b["loop"]
+    # 使わないフローには命令の URL も入らない
+    plain = _robin_no_embed(load_recording(_RICH), tmp_path)
+    assert "ActionsUrl" not in plain and "FrameUrl" not in plain
+
+
 def test_share_folder_copy(tmp_path):
     """共有フォルダ（Box Drive・OneDrive など）へのコピー。書き方は実機の Box Drive で確かめた
     （フォルダーが存在する場合・ファイルのコピー）。置けなくても件は成功のまま、理由と列に残す。"""

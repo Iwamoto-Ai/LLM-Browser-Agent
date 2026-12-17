@@ -87,6 +87,24 @@ const RESULT_BATCH = path.join(os.tmpdir(), "parity_result_batch.json");
   fs.writeFileSync(RESULT_BATCH, JSON.stringify(b, null, 2), "utf8");
 }
 
+// キーの操作（Enter）と、別のサイトの埋め込み画面（Box など）の中の読み取り
+const PRESS_BATCH = path.join(os.tmpdir(), "parity_press_batch.json");
+{
+  const b = JSON.parse(fs.readFileSync("tests/fixtures/robin_parse_rich_batch.json", "utf8"));
+  b.loop = [
+    { type: "click", selectors: [["aria/検索"]] },
+    { type: "change", value: "{{番号}}", selectors: [["aria/検索..."]], typeKeys: true },
+    { type: "press", key: "Enter", selectors: [["aria/検索..."]] },
+    { type: "press", key: "Tab" },
+    { type: "capture", name: "発注番号", selectors: [["pierce/records-record-layout-item[field-label=得意先発注番号] .test-id__field-value"]] },
+    { type: "click", selectors: [["aria/資料"]] },
+    { type: "capture", name: "商談名", selectors: [["[data-testid=item-list-breadcrumb-list] h1"]], frame: [0], crossFrame: true, frameHost: "app.box.com" },
+    { type: "click", selectors: [["aria/閉じる"]], frame: [0, 1], crossFrame: true },
+    { type: "screenshot" },
+  ].concat(b.loop.slice(0, 2));
+  fs.writeFileSync(PRESS_BATCH, JSON.stringify(b, null, 2), "utf8");
+}
+
 const cases = [
   { batch: "examples/pad/pad_sample_batch.json", idCol: "ID",
     details: "C:\\temp\\sample_batch.csv", browser: "edge" },
@@ -130,6 +148,8 @@ const cases = [
   { batch: RESULT_BATCH, idCol: "番号", details: "C:\\parity_no_such_dir\\pad_result.csv", browser: "edge",
     py: ["--details-from-result", "--share-root", "~\\Box"], js: { detailsFromResult: true, shareRoot: "~\\Box" },
     label: "結果 CSV の名前・引き継ぐ列・ダウンロードだけ" },
+  { batch: PRESS_BATCH, idCol: "番号", details: "C:\\temp\\d.csv", browser: "edge",
+    label: "Enter キーと、別のサイトの埋め込み画面の中の読み取り" },
   { batch: RESULT_BATCH, idCol: "番号", details: "C:\\temp\\d.csv", browser: "edge",
     label: "結果 CSV の名前・引き継ぐ列（明細から）" },
   { batch: FLOW_BATCH, idCol: null, details: null, browser: "chrome",
@@ -198,7 +218,7 @@ for (const c of cases) {
   const robins = [];
   const py = path.join(os.tmpdir(), "py.robin.txt");
   for (const b of ["recordings/edi2_practice_batch.json", "tests/fixtures/robin_parse_rich_batch.json",
-                   SITE_BATCH, "recordings/edi_practice_batch.json", CHECK_BATCH, FLOW_BATCH, SHARE_BATCH, RESULT_BATCH]) {
+                   SITE_BATCH, "recordings/edi_practice_batch.json", CHECK_BATCH, FLOW_BATCH, SHARE_BATCH, RESULT_BATCH, PRESS_BATCH]) {
     execFileSync(PY, ["pad_webdriver_ref.py", "--batch", b, "--details", "C:\\temp\\d.csv",
       "--id-column", (PadConvert.loadRecording(fs.readFileSync(b, "utf8")).options || {}).idCol || "ID", "--robin", py,
       "--pad-out-dir", "C:\\temp"], { stdio: "pipe" });

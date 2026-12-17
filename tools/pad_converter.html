@@ -334,7 +334,7 @@ var JS_ACT = [
 "  if (deadEl(el)) { return true; }",
 "  try {",
 "    var v = el.ownerDocument.defaultView;",
-"    for (var p = el; p && p.nodeType === 1; p = p.parentElement) {",
+"    for (var p = el; p && p.nodeType === 1; p = p.parentElement || (p.parentNode && p.parentNode.host) || null) {",
 "      var cs = v.getComputedStyle(p);",
 "      if (cs && (cs.display === `none` || cs.visibility === `hidden`)) { return true; }",
 "    }",
@@ -346,6 +346,65 @@ var JS_ACT = [
 "}",
 "function qsa(doc, sel) {",
 "  try { return doc.querySelectorAll(sel); } catch (e) { return []; }",
+"}",
+"function splitDesc(sel) {",
+"  var toks = [], cur = ``, depth = 0;",
+"  for (var k = 0; k < sel.length; k++) {",
+"    var ch = sel.charAt(k);",
+"    if (ch === `[` || ch === `(`) { depth++; }",
+"    if (ch === `]` || ch === `)`) { depth--; }",
+"    if (ch === ` ` && depth === 0) { if (cur) { toks.push(cur); } cur = ``; continue; }",
+"    cur += ch;",
+"  }",
+"  if (cur) { toks.push(cur); }",
+"  var out = [];",
+"  for (var t = 0; t < toks.length; t++) {",
+"    var tk = toks[t], n = out.length;",
+"    var glue = n && (tk === `>` || tk === `+` || tk === `~` || out[n - 1].slice(-1) === `>` ||",
+"      out[n - 1].slice(-1) === `+` || out[n - 1].slice(-1) === `~` || tk.charAt(0) === `>`);",
+"    if (glue) { out[n - 1] = out[n - 1] + ` ` + tk; } else { out.push(tk); }",
+"  }",
+"  return out;",
+"}",
+"function deepIn(root, sel, out, seen) {",
+"  var hits = qsa(root, sel);",
+"  for (var k = 0; k < hits.length; k++) { if (!seen.has(hits[k])) { seen.add(hits[k]); out.push(hits[k]); } }",
+"  if (root.shadowRoot) { deepIn(root.shadowRoot, sel, out, seen); }",
+"  var all = qsa(root, `*`);",
+"  for (var m = 0; m < all.length; m++) { if (all[m].shadowRoot) { deepIn(all[m].shadowRoot, sel, out, seen); } }",
+"  return out;",
+"}",
+"function deepQuery(doc, sel) {",
+"  var parts = splitDesc(String(sel).trim());",
+"  if (String(sel).indexOf(`,`) >= 0) { parts = [String(sel).trim()]; }",
+"  var cur = [doc];",
+"  for (var p = 0; p < parts.length && cur.length; p++) {",
+"    var nxt = [], seen = new Set();",
+"    for (var c = 0; c < cur.length; c++) { deepIn(cur[c], parts[p], nxt, seen); }",
+"    cur = nxt;",
+"  }",
+"  return parts.length ? cur : [];",
+"}",
+"function shadowRoots(root, out) {",
+"  var all = qsa(root, `*`);",
+"  for (var m = 0; m < all.length; m++) {",
+"    if (all[m].shadowRoot) { out.push(all[m].shadowRoot); shadowRoots(all[m].shadowRoot, out); }",
+"  }",
+"  return out;",
+"}",
+"function deepTextAll(doc, t) {",
+"  var out = [], roots = shadowRoots(doc, []);",
+"  for (var r2 = 0; r2 < roots.length; r2++) {",
+"    var els = qsa(roots[r2], `*`);",
+"    for (var e2 = 0; e2 < els.length; e2++) {",
+"      var x = els[e2];",
+"      if (String(x.tagName || ``).toLowerCase() === `script`) { continue; }",
+"      var own = ``;",
+"      for (var c2 = x.firstChild; c2; c2 = c2.nextSibling) { if (c2.nodeType === 3) { own += c2.nodeValue; } }",
+"      if (own.trim() === t) { out.push(x); }",
+"    }",
+"  }",
+"  return out;",
 "}",
 "function byXPath(doc, xp) {",
 "  try { return doc.evaluate(xp, doc, null, 9, null).singleNodeValue; }",
@@ -379,7 +438,7 @@ var JS_ACT = [
 "}",
 "function pickEl(list) {",
 "  if (!list || !list.length) { return null; }",
-"  if (action === `click` || action === `fill`) {",
+"  if (action === `click` || action === `fill` || action === `text`) {",
 "    var vis = [];",
 "    for (var h = 0; h < list.length; h++) { if (LOOSE ? !deadEl(list[h]) : !hiddenEl(list[h])) { vis.push(list[h]); } }",
 "    if (!vis.length) { return null; }",
@@ -401,42 +460,64 @@ var JS_ACT = [
 "    if (sel.indexOf(`xpath/`) === 0) { return pickEl(byXPathAll(doc, sel.slice(6))); }",
 "    if (sel.indexOf(`text/`) === 0) {",
 "      var t = sel.slice(5).trim();",
-"      return byXPath(doc, `//*[not(self::script) and normalize-space(text())=` + lit(t) + `]`);",
+"      var tl = byXPathAll(doc, `//*[not(self::script) and normalize-space(text())=` + lit(t) + `]`);",
+"      return pickEl(tl) || pickEl(deepTextAll(doc, t));",
 "    }",
 "    if (sel.indexOf(`aria/`) === 0) {",
 "      var n = sel.slice(5).split(`[`)[0].trim();",
 "      var el = qs(doc, `[aria-label=` + lit(n) + `]`)",
 "            || qs(doc, `[title=` + lit(n) + `]`)",
 "            || qs(doc, `[alt=` + lit(n) + `]`);",
-"      if (el) { return el; }",
+"      if (el && !hiddenEl(el)) { return el; }",
 "      el = byXPath(doc, `//*[not(self::script) and (@aria-label=` + lit(n)",
 "                   + ` or @title=` + lit(n) + ` or @alt=` + lit(n) + `)]`);",
-"      if (el) { return el; }",
-"      return byXPath(doc, `//*[not(self::script) and normalize-space(text())=`",
-"                     + lit(n) + `]`);",
+"      if (el && !hiddenEl(el)) { return el; }",
+"      var al = qsa(doc, `[aria-label=` + lit(n) + `], [title=` + lit(n) + `], [alt=` + lit(n) + `]`);",
+"      var ah = pickEl(al);",
+"      if (ah) { return ah; }",
+"      var at2 = pickEl(byXPathAll(doc, `//*[not(self::script) and normalize-space(text())=` + lit(n) + `]`));",
+"      if (at2) { return at2; }",
+"      var ad = pickEl(deepQuery(doc, `[aria-label=` + lit(n) + `], [title=` + lit(n) + `], [alt=` + lit(n) + `]`));",
+"      if (ad) { return ad; }",
+"      ad = pickEl(deepTextAll(doc, n));",
+"      if (ad) { return ad; }",
+"      return el || pickEl(al);",
 "    }",
 "    if (sel.indexOf(`row/`) === 0) {",
 "      var key = sel.slice(4).trim();",
+"      var scope = ``;",
+"      var at = key.indexOf(`@@`);",
+"      if (at >= 0) { scope = key.slice(at + 2).trim(); key = key.slice(0, at).trim(); }",
 "      if (!key) { return null; }",
+"      var heads = scope ? doc.querySelectorAll(`h1, h2, h3, h4, [role=heading]`) : [];",
 "      var rows = doc.querySelectorAll(`tr`);",
 "      for (var r = 0; r < rows.length; r++) {",
 "        var txt = (rows[r].innerText || ``) + (rows[r].textContent || ``);",
 "        if (txt.indexOf(key) < 0) { continue; }",
+"        if (scope) {",
+"          var near = null;",
+"          for (var h = 0; h < heads.length; h++) {",
+"            if (heads[h].compareDocumentPosition(rows[r]) & 4) { near = heads[h]; }",
+"          }",
+"          if (!near || (near.textContent || ``).indexOf(scope) < 0) { continue; }",
+"        }",
 "        var hit = rows[r].querySelector(`a[href], button, input[type=image]`);",
 "        if (!hit) { hit = rows[r].querySelector(`a, img`); }",
 "        if (hit) { return hit; }",
 "      }",
 "      return null;",
 "    }",
-"    if (sel.indexOf(`pierce/`) === 0) { sel = sel.slice(7); }",
-"    return pickEl(qsa(doc, sel));",
+"    if (sel.indexOf(`pierce/`) === 0) { return pickEl(deepQuery(doc, sel.slice(7))); }",
+"    var plain = pickEl(qsa(doc, sel));",
+"    if (plain) { return plain; }",
+"    return pickEl(deepQuery(doc, sel));",
 "  } catch (e) { return null; }",
 "}",
 "function find(sel) {",
 "  var docs = allDocs();",
 "  for (var j = 0; j < docs.length; j++) {",
 "    var hit = findIn(docs[j], sel);",
-"    if (hit && (action === `click` || action === `fill`) && (LOOSE ? deadEl(hit) : hiddenEl(hit))) { hit = null; }",
+"    if (hit && (action === `click` || action === `fill` || action === `text`) && (LOOSE ? deadEl(hit) : hiddenEl(hit))) { hit = null; }",
 "    if (hit) { return hit; }",
 "  }",
 "  return null;",
@@ -559,7 +640,17 @@ var JS_ACT = [
 "  }",
 "  return { ok: txt.indexOf(value) >= 0, used: null };",
 "}",
-"var passes = (action === `click` || action === `fill`) ? 2 : 1;",
+"var passes = (action === `click` || action === `fill` || action === `focus` || action === `typeKeys`) ? 2 : 1;",
+"function editable(x) {",
+"  if (!x) { return false; }",
+"  var tg = (x.tagName || ``).toLowerCase();",
+"  return tg === `input` || tg === `textarea` || x.isContentEditable === true;",
+"}",
+"function deepActive() {",
+"  var a = document.activeElement;",
+"  while (a && a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; }",
+"  return a;",
+"}",
 "for (var n = 0; n < cands.length * passes; n++) {",
 "  var i = n < cands.length ? n : n - cands.length;",
 "  LOOSE = n >= cands.length;",
@@ -569,6 +660,35 @@ var JS_ACT = [
 "    try { el.scrollIntoView({ block: `center` }); } catch (e) {}",
 "    window.__padClickAt = Date.now();",
 "    el.click();",
+"  } else if (action === `typeKeys`) {",
+"    if (!editable(el)) {",
+"      var innerEl = el.querySelector ? el.querySelector(`input, textarea`) : null;",
+"      var act0 = deepActive();",
+"      el = innerEl || (editable(act0) ? act0 : el);",
+"    }",
+"    try { el.scrollIntoView({ block: `center` }); } catch (e) {}",
+"    el.focus();",
+"    try { if (el.select) { el.select(); } } catch (e) {}",
+"    var ks = [];",
+"    var chars = Array.from(String(value));",
+"    for (var kc = 0; kc < chars.length; kc++) {",
+"      ks.push({ type: `keyDown`, value: chars[kc] });",
+"      ks.push({ type: `keyUp`, value: chars[kc] });",
+"    }",
+"    return { ok: true, used: cands[i], text: JSON.stringify({ actions: [{ type: `key`, id: `kb`, actions: ks }] }) };",
+"  } else if (action === `focus`) {",
+"    if (!editable(el)) {",
+"      var innerF = el.querySelector ? el.querySelector(`input, textarea`) : null;",
+"      var actF = deepActive();",
+"      el = innerF || (editable(actF) ? actF : el);",
+"    }",
+"    try { el.scrollIntoView({ block: `center` }); } catch (e) {}",
+"    var gotK = false;",
+"    var onK = function () { gotK = true; };",
+"    el.addEventListener(`focus`, onK);",
+"    el.focus();",
+"    if (!gotK) { try { el.dispatchEvent(new FocusEvent(`focus`)); } catch (e) {} }",
+"    el.removeEventListener(`focus`, onK);",
 "  } else if (action === `fill`) {",
 "    var gotF = false, gotB = false;",
 "    var onF = function () { gotF = true; };",
@@ -682,8 +802,9 @@ function robinStr(s) {
   return "$'''" + String(s).split("\\").join("\\\\").split("'").join("\\'") + "'''";
 }
 
-function robinJsChunks(js, width) {
+function robinJsChunks(js, width, name) {
   width = width || 100;
+  name = name || "JsAct";
   var chunks = [], i = 0;
   while (i < js.length) {
     var end = Math.min(i + width, js.length);
@@ -693,8 +814,8 @@ function robinJsChunks(js, width) {
   }
   var lines = [];
   for (var n = 0; n < chunks.length; n++) {
-    var head = n === 0 ? "" : "%JsAct%";
-    lines.push("SET JsAct TO $'''" + head + chunks[n] + "'''");
+    var head = n === 0 ? "" : "%" + name + "%";
+    lines.push("SET " + name + " TO $'''" + head + chunks[n] + "'''");
   }
   return lines;
 }
@@ -2336,6 +2457,215 @@ function robinActRetry(indent) {
   ];
 }
 
+// キーの操作（press）。WebDriver の /actions で本物のキー入力として送る（_robin_press と同じ）
+var PRESS_KEYS = { Enter: "\\\\uE007", Tab: "\\\\uE004", Escape: "\\\\uE00C" };
+
+function robinPress(st, indent, stepNo, cols) {
+  var key = String(st.key || "Enter");
+  var code = PRESS_KEYS[key] || PRESS_KEYS.Enter;
+  var cands = candidates(st);
+  var out = [indent + "# " + key + " キーを押す（キーボードの操作として送る）"];
+  var bodyInd = indent;
+  if (cands.length) {
+    out = out.concat(robinAct(cands, "focus", "", indent, "press " + cands[0], stepNo, cols));
+    out.push(indent + "IF RowError = " + robinStr("") + " THEN");
+    bodyInd = indent + "    ";
+  }
+  var body = '{"actions": [{"type": "key", "id": "kb", "actions": ' +
+    '[{"type": "keyDown", "value": "' + code + '"}, {"type": "keyUp", "value": "' + code + '"}]}]}';
+  out.push(bodyInd + "SET KeyBody TO $'''" + body + "'''",
+           web("ActionsUrl", "Post", "KeyBody", "KeyResp", "KeyStatus", bodyInd),
+           bodyInd + "IF KeyStatus <> 200 THEN",
+           bodyInd + "    SET RowError TO $'''ステップ" + stepNo + "（" + key + " キー）で WebDriver が" +
+             "エラーを返しました（HTTP %KeyStatus%）'''",
+           bodyInd + "END");
+  if (cands.length) { out.push(indent + "END"); }
+  return out;
+}
+
+// 値をキー入力として 1 文字ずつ打ち込む（_robin_type_keys と同じ）
+function robinTypeKeys(st, indent, stepNo, cols) {
+  var cands = candidates(st);
+  var value = st.value === undefined ? "" : st.value;
+  var i2 = indent + "    ";
+  var out = [indent + "# 値をキー入力として打ち込む（画面が JavaScript で入れた値を受け付けないため）"];
+  out = out.concat(robinAct(cands, "typeKeys", value, indent, "type " + (cands.length ? cands[0] : ""), stepNo, cols));
+  out.push(indent + "IF RowError = " + robinStr("") + " THEN",
+           i2 + "SET KeyBody TO ActObj['value']['text']",
+           web("ActionsUrl", "Post", "KeyBody", "KeyResp", "KeyStatus", i2),
+           i2 + "IF KeyStatus <> 200 THEN",
+           i2 + "    SET RowError TO $'''ステップ" + stepNo + "（キー入力）で WebDriver が" +
+             "エラーを返しました（HTTP %KeyStatus%）'''",
+           i2 + "END",
+           indent + "END");
+  return out;
+}
+
+// 別のサイトの埋め込み画面（Box など）の中の操作なら、録画のフレーム番号の並び（_xframe_of と同じ）
+function xframeOf(st) {
+  var f = st.frame;
+  if (st.crossFrame && Array.isArray(f) && f.length &&
+      f.every(function (x) { return typeof x === "number" && Math.floor(x) === x; })) { return f; }
+  return null;
+}
+
+function robinFrameTop(indent, host) {
+  if (host) {
+    return [indent + "# 埋め込み画面から元の画面へ戻る",
+            indent + "# （" + host + " の画面を開き直していたので、ブラウザーの「戻る」で戻る）",
+            indent + "SET BackBody TO $'''{}'''",
+            web("BackUrl", "Post", "BackBody", "BackResp", "BackStatus", indent)];
+  }
+  return [indent + "# 埋め込み画面から元の画面へ戻る",
+          indent + "SET FrameBody TO $'''{\"id\": null}'''",
+          web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", indent)];
+}
+
+// i 番目の次の手順（コメントを除く）が、サイト名で開き直す埋め込み画面の中の手順か（_next_opens_host と同じ）
+function nextOpensHost(steps, i) {
+  for (var k = i + 1; k < steps.length; k++) {
+    if (steps[k].type === "comment") { continue; }
+    return !!(xframeOf(steps[k]) && frameHost(steps[k]));
+  }
+  return false;
+}
+
+// 次の手順で開く埋め込み画面を見分けるため、今ある埋め込み画面を控える（_robin_snapshot_frames と同じ）
+function robinSnapshotFrames(indent) {
+  return [indent + "# 次の手順で開く埋め込み画面を見分けるため、今ある埋め込み画面を控えておく",
+          indent + "SET CdpTgtBody TO $'''{\"cmd\": \"Target.getTargets\", \"params\": {}}'''",
+          web("CdpUrl", "Post", "CdpTgtBody", "CdpTgtBefore", "CdpTgtBeforeStatus", indent),
+          indent + "IF CdpTgtBeforeStatus <> 200 THEN",
+          indent + "    SET CdpTgtBefore TO $'''null'''",
+          indent + "END"];
+}
+
+// 前の件が、開き直した埋め込み画面（host）の中で止まっていたら、元の画面へ戻る（_robin_leave_host_page と同じ）
+function robinLeaveHostPage(host, indent) {
+  var i2 = indent + "    ", i3 = indent + "        ";
+  return [indent + "# 前の件が " + host + " の画面で止まっていたら、ブラウザーの「戻る」で元の画面へ戻る",
+          indent + "SET HrefBody TO $'''{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", " +
+            "\"args\": [\"" + host + "\"]}'''",
+          web("ExecUrl", "Post", "HrefBody", "HrefResp", "HrefStatus", indent),
+          indent + "IF HrefStatus = 200 THEN",
+          i2 + "Variables.ConvertJsonToCustomObject Json: HrefResp CustomObject=> HrefObj",
+          i2 + "IF HrefObj['value'] = True THEN",
+          i3 + "SET BackBody TO $'''{}'''",
+          web("BackUrl", "Post", "BackBody", "BackResp", "BackStatus", i3),
+          i2 + "END",
+          indent + "END"];
+}
+
+// 埋め込み画面のうち、アドレスにサイト名を含むものを探してアドレスを返す（FRAME_FIND_JS と同じ）
+var FRAME_FIND_JS =
+  "var h = arguments[0], vis = [], hid = []; " +
+  "function walk(r) { var fs = r.querySelectorAll(`iframe, frame`); " +
+  "for (var i = 0; i < fs.length; i++) { var f = fs[i]; " +
+  "if (f.getClientRects().length > 0) { vis.push(f); } else { hid.push(f); } " +
+  "var d = null; try { d = f.contentDocument; } catch (e) { d = null; } " +
+  "if (d && d.documentElement) { walk(d); } } " +
+  "var es = r.querySelectorAll(`*`); " +
+  "for (var j = 0; j < es.length; j++) { if (es[j].shadowRoot) { walk(es[j].shadowRoot); } } } " +
+  "walk(document); " +
+  "var cdp = arguments[1], th = [], hits = [], old = [], bf = arguments[2]; " +
+  "if (bf && bf.value && bf.value.targetInfos) { for (var b = 0; b < bf.value.targetInfos.length; b++) { " +
+  "old.push(bf.value.targetInfos[b].targetId); } } " +
+  "if (cdp && cdp.value && cdp.value.targetInfos) { var ti = cdp.value.targetInfos; " +
+  "for (var t = 0; t < ti.length; t++) { if (ti[t].type !== `iframe` || old.indexOf(ti[t].targetId) >= 0) { continue; } " +
+  "var tu = String(ti[t].url || ``), thn = ``; try { thn = new URL(tu).hostname; } catch (e) { thn = ``; } " +
+  "if (thn && th.indexOf(thn) < 0) { th.push(thn); } " +
+  "if (tu.indexOf(`http`) === 0 && tu.indexOf(h) >= 0) { hits.push(tu); } } " +
+  "var pp = location.pathname.split(`/`), ri = pp.indexOf(`r`), rid = ri >= 0 ? (pp[ri + 2] || ``) : ``; " +
+  "var mine = []; for (var m = 0; m < hits.length; m++) { if (rid && hits[m].indexOf(rid) >= 0) { mine.push(hits[m]); } } " +
+  "if (hits.length === 1) { return { ok: true, url: hits[0], n: ti.length, hosts: th.join(` `) }; } " +
+  "if (mine.length === 1) { return { ok: true, url: mine[0], n: ti.length, hosts: th.join(` `) }; } " +
+  "if (hits.length > 1) { return { ok: false, n: ti.length, hosts: h + ` の画面が ` + hits.length + ` 個あり、どれか決められません` }; } } " +
+  "var list = vis.concat(hid), hs = []; " +
+  "for (var q = 0; q < list.length; q++) { var hn = ``; " +
+  "try { hn = new URL(list[q].src, location.href).hostname; } catch (e) { hn = ``; } " +
+  "if (hn && hs.indexOf(hn) < 0) { hs.push(hn); } } " +
+  "var res = { ok: false, n: list.length, hosts: hs.join(` `) + (th.length ? ` / iframe: ` + th.join(` `) : ``) }; " +
+  "for (var p = 0; p < list.length; p++) { var u = String(list[p].src || ``); " +
+  "if (u.indexOf(`http`) === 0 && u.indexOf(h) >= 0) { res.ok = true; res.url = u; return res; } } " +
+  "return res;";
+
+// 埋め込み画面のサイト名（_frame_host と同じ）
+function frameHost(st) {
+  return String((st && st.frameHost) || "").split("").filter(function (ch) {
+    return /[A-Za-z0-9.\-]/.test(ch);
+  }).join("");
+}
+
+function robinFrameIn(path, indent, host) {
+  var i2 = indent + "    ", i3 = indent + "        ", i4 = i3 + "    ";
+  var out = [indent + "# 埋め込み画面（別のサイト）の中へ切り替える frame=" + JSON.stringify(path).split(",").join(", ") +
+               (host ? " host=" + host : ""),
+             indent + "SET FrameOk TO False",
+             indent + "SET FrameWaited TO 0",
+             indent + "LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
+             i2 + "SET FrameBody TO $'''{\"id\": null}'''",
+             web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", i2)];
+  if (host) { return robinFrameInHost(path, indent, host); }
+  path.forEach(function (idx, n) {
+    var ind = n === 0 ? i2 : i3;
+    if (n > 0) { out.push(i2 + "IF FrameStatus = 200 THEN"); }
+    out.push(ind + "SET FrameBody TO $'''{\"id\": " + Math.floor(idx) + "}'''",
+             web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ind));
+    if (n > 0) { out.push(i2 + "END"); }
+  });
+  out.push(i2 + "IF FrameStatus = 200 THEN",
+           i2 + "    SET FrameOk TO True",
+           i2 + "ELSE",
+           i2 + "    WAIT 1",
+           i2 + "    SET FrameWaited TO FrameWaited + 1",
+           i2 + "END",
+           indent + "END");
+  return out;
+}
+
+// サイト名で埋め込み画面を探し、そのアドレスで開き直す（_robin_frame_in_host と同じ）
+function robinFrameInHost(path, indent, host) {
+  var i2 = indent + "    ", i3 = indent + "        ", i4 = indent + "            ";
+  return [
+    indent + "# 埋め込み画面（別のサイト）の中へ切り替える frame=" + JSON.stringify(path).split(",").join(", ") + " host=" + host,
+    indent + "# （" + host + " の埋め込み画面のアドレスを取り出して、その画面を開き直す）",
+    indent + "SET FrameOk TO False",
+    indent + "SET FrameWaited TO 0",
+    indent + "SET FrameHosts TO $''''''",
+    indent + "SET FrameStatus TO 0",
+    indent + "LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
+    i2 + "# 別のサイトの埋め込み画面（Box）のアドレスは、ブラウザーの管理情報（CDP の Target.getTargets）から取る",
+    i2 + "SET CdpTgtBody TO $'''{\"cmd\": \"Target.getTargets\", \"params\": {}}'''",
+    web("CdpUrl", "Post", "CdpTgtBody", "CdpTgtResp", "CdpTgtStatus", i2),
+    i2 + "IF CdpTgtStatus <> 200 THEN",
+    i3 + "SET CdpTgtResp TO $'''null'''",
+    i2 + "END",
+    i2 + "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"" + host + "\", %CdpTgtResp%, %CdpTgtBefore%]}'''",
+    web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", i2),
+    i2 + "IF FindStatus = 200 THEN",
+    i3 + "Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+    i3 + "SET FrameHosts TO FindObj['value']['hosts']",
+    i3 + "IF FindObj['value']['ok'] = True THEN",
+    i4 + "SET FrameSrc TO FindObj['value']['url']",
+    i4 + "SET FrameGo TO $'''{\"url\": \"%FrameSrc%\"}'''",
+    web("GoUrl", "Post", "FrameGo", "FrameResp", "FrameStatus", i4),
+    i4 + "IF FrameStatus = 200 THEN",
+    i4 + "    SET FrameOk TO True",
+    i4 + "END",
+    i3 + "END",
+    i2 + "END",
+    i2 + "IF FrameOk = False THEN",
+    i3 + "WAIT 1",
+    i3 + "SET FrameWaited TO FrameWaited + 1",
+    i2 + "END",
+    indent + "END",
+    indent + "IF FrameOk = False THEN",
+    i2 + "SET RowError TO $'''埋め込み画面（" + host + "）を開けませんでした" +
+      "（この画面の埋め込み画面: %FrameHosts%／応答 %FindStatus% %FrameStatus%）'''",
+    indent + "END"
+  ];
+}
+
 function robinActBestEffort(cands, action, value, indent, note, cols) {
   var cs = robinFilterCandidates(cands).map(function (c) { return toRobinVar(c, cols); });
   var v = toRobinVar(value, cols);
@@ -2380,7 +2710,7 @@ function prescanCols(steps, cols) {
 // 変換時に警告する。Python 版の SECTION_STEPS と同じ内容にすること。
 var SECTION_STEPS = {
   setup: ["comment", "setViewport", "navigate", "click", "doubleClick", "change"],
-  loop: ["comment", "screenshot", "assertText", "click", "doubleClick", "change",
+  loop: ["comment", "screenshot", "assertText", "click", "doubleClick", "change", "press",
          "download", "capture", "scrollFind"],
   recover: ["comment", "navigate", "click", "doubleClick", "change"],
   teardown: ["comment", "click", "doubleClick", "change"]
@@ -2531,11 +2861,47 @@ function isRecording(obj) {
   return !!(obj && Array.isArray(obj.steps) && !obj.loop && !obj.setup);
 }
 
+// 録画のキー操作のうち、手順として残すもの（Enter・Tab・Esc）。ほかのキー（Ctrl など）は捨てる
+var PRESS_KEY_NAMES = ["Enter", "Tab", "Escape"];
+
+function pressKeyOf(st) {
+  return st && st.type === "keyDown" && PRESS_KEY_NAMES.indexOf(String(st.key || "")) >= 0 ? String(st.key) : "";
+}
+
+// 使う手順だけを並べる。Enter などのキーは「キーを押す」（press）にして、直前の入力・クリックの
+// 目印を付ける（キーを送る前にその要素を押して、入力の場所を決めるため）。
+// 別のサイトの埋め込み画面（録画の target が "main" 以外）の手順には crossFrame を付ける。
+// _i は録画の中の番号（Win+Shift+S の位置合わせに使う）
 function usableSteps(rec) {
   var out = [];
   var steps = (rec && rec.steps) || [];
+  var last = null, lastPress = "";
   for (var i = 0; i < steps.length; i++) {
-    if (USABLE_TYPES.indexOf(steps[i].type) >= 0) { out.push(steps[i]); }
+    var st = steps[i];
+    if (USABLE_TYPES.indexOf(st.type) >= 0) {
+      var cp = Object.assign({}, st, { _i: i });
+      if (Array.isArray(st.frame) && st.frame.length && st.target && st.target !== "main") {
+        cp.crossFrame = true;
+        try { cp.frameHost = new URL(st.target).hostname; } catch (e) { /* URL でなければ番号で切り替える */ }
+      }
+      out.push(cp);
+      last = cp; lastPress = "";
+      continue;
+    }
+    var k = pressKeyOf(st);
+    if (!k || k === lastPress) { continue; }     // 同じキーが続けて入っているときは 1 回
+    var pr = { type: "press", key: k, _i: i };
+    // 入力の直後にキーを押す欄（検索窓など）は、JavaScript で入れた値を受け付けないことが
+    // あるので、値もキー入力として打ち込む
+    if (last && last.type === "change") { last.typeKeys = true; }
+    if (last && (last.type === "change" || last.type === "click") && last.selectors) {
+      pr.selectors = last.selectors;
+      if (last.frame) { pr.frame = last.frame; }
+      if (last.crossFrame) { pr.crossFrame = true; }
+      if (last.frameHost) { pr.frameHost = last.frameHost; }
+    }
+    out.push(pr);
+    lastPress = k;
   }
   return out;
 }
@@ -2572,6 +2938,10 @@ function describeStep(step) {
   }
   if (step.type === "navigate") {
     return { jp: "ページを開く", raw: step.url || "" };
+  }
+  if (step.type === "press") {
+    var pl = stepLabel(step);
+    return { jp: (pl ? "「" + pl + "」で " : "") + (step.key || "Enter") + " キーを押す", raw: raw };
   }
   var label = stepLabel(step);
   var verb = ACTION_JP[step.type] || "";
@@ -2708,9 +3078,12 @@ function keyShotAfter(rec) {
     if (meta && shift && sKey && idx >= 0 && out.indexOf(idx) < 0) { out.push(idx); }
     meta = false; shift = false; sKey = false;
   };
+  // usableSteps と同じ数え方にする（Enter などのキーも 1 つの手順に数える）
+  var at = {};
+  usableSteps(rec).forEach(function (u) { at[u._i] = true; });
   for (var i = 0; i < steps.length; i++) {
     var st = steps[i];
-    if (USABLE_TYPES.indexOf(st.type) >= 0) { flush(); idx += 1; continue; }
+    if (at[i]) { flush(); idx += 1; continue; }
     if (st.type === "keyDown" || st.type === "keyUp") {
       var k = String(st.key || "");
       if (k === "Meta" || k === "OS") { meta = true; }
@@ -2856,6 +3229,15 @@ function buildBatch(steps, assigns, title, options) {
         }
         copy.selectors = kept;
       }
+      // キーを押す手順はキーの名前、埋め込み画面の手順はフレームの番号も残す
+      if (st.type === "press") {
+        copy.key = st.key || "Enter";
+        if (!(st.selectors && st.selectors.length)) { delete copy.selectors; }
+      }
+      if (Array.isArray(st.frame) && st.frame.length) { copy.frame = st.frame; }
+      if (st.crossFrame) { copy.crossFrame = true; }
+      if (st.crossFrame && st.frameHost) { copy.frameHost = st.frameHost; }
+      if (st.type === "change" && st.typeKeys) { copy.typeKeys = true; }
       var v = st.value === undefined ? "" : st.value;
       if (as.secret) { v = "{{SECRET:" + as.secret + "}}"; }
       else if (as.varCol && as.varCol !== "?") { v = "{{" + as.varCol + "}}"; }
@@ -3187,7 +3569,7 @@ function parseRobin(text) {
   }
   function actAt(i) {
     var a = actArgs(lines[i]);
-    if (a && (a[1] === "click" || a[1] === "fill") && i > 0) {
+    if (a && (a[1] === "click" || a[1] === "fill" || a[1] === "focus" || a[1] === "typeKeys") && i > 0) {
       a = [firstFromNote(a[0], lines[i - 1])].concat(a.slice(1));
     }
     return a;
@@ -3334,14 +3716,37 @@ function parseRobin(text) {
   var l0 = find(function (l) { return l.indexOf("%RowId% / %RowKey% 開始" + Q3) >= 0; });
   var l1 = find(function (l) { return l === "# ここまで来たら成功"; }, l0);
   var from = l0 >= 0 ? l0 + 1 : lines.length, to = l1 >= 0 ? l1 : lines.length;
-  var loop = [], pend = null, extra = {}, st;
+  var loop = [], pend = null, extra = {}, st, xfCur = null, xfHost = "";
+  // 埋め込み画面（別のサイト）の中の操作なら、フレームの番号と crossFrame を戻す
+  var push = function (x) {
+    if (xfCur !== null && x.type !== "comment" && x.type !== "screenshot") {
+      x.frame = xfCur.slice(); x.crossFrame = true;
+      if (xfHost) { x.frameHost = xfHost; }
+    }
+    loop.push(x);
+  };
   var last = function () { return loop.length ? loop[loop.length - 1] : null; };
   for (i = from; i < to; i++) {
     ln = lines[i];
-    if (startsWith(ln, "# 💬 ")) {
-      loop.push({ type: "comment", text: unvar(ln.slice("# 💬 ".length)) });
+    var pm = /^# (Enter|Tab|Escape) キーを押す/.exec(ln);
+    if (startsWith(ln, "# 埋め込み画面（別のサイト）の中へ切り替える frame=")) {
+      var xtail = ln.split("frame=").slice(1).join("frame=");
+      var xhi = xtail.indexOf(" host=");
+      xfHost = xhi >= 0 ? xtail.slice(xhi + 6).trim() : "";
+      try { xfCur = JSON.parse(xhi >= 0 ? xtail.slice(0, xhi) : xtail); } catch (e) { xfCur = null; }
+    } else if (ln === "# 埋め込み画面から元の画面へ戻る") {
+      xfCur = null;
+    } else if (pm) {
+      pend = "press"; extra = { key: pm[1] };
+    } else if (startsWith(ln, "SET KeyBody TO $" + Q3) && pend === "press") {
+      st = { type: "press", key: extra.key || "Enter" };
+      if (extra.selectors) { st.selectors = extra.selectors; }
+      push(st);
+      pend = null; extra = {};
+    } else if (startsWith(ln, "# 💬 ")) {
+      push({ type: "comment", text: unvar(ln.slice("# 💬 ".length)) });
     } else if (startsWith(ln, "# エビデンス保存")) {
-      loop.push({ type: "screenshot" });
+      push({ type: "screenshot" });
     } else if (startsWith(ln, "# 一覧に検索欄が無い画面で")) {
       pend = "scrollFind"; extra = {};
     } else if (startsWith(ln, "# 画面に出た値を読み取って、結果 CSV の「")) {
@@ -3365,9 +3770,13 @@ function parseRobin(text) {
       a = actAt(i);
       if (a === null) { continue; }
       var cands = a[0], act = a[1], val = a[2];
+      if (pend === "press") {
+        if (act === "focus" || act === "click") { extra.selectors = sels(cands); }
+        continue;
+      }
       if (pend === "scrollFind") {
         if (act === "exists") {
-          loop.push({ type: "scrollFind", text: unvar(val), tries: has(extra, "tries") ? extra.tries : 20 });
+          push({ type: "scrollFind", text: unvar(val), tries: has(extra, "tries") ? extra.tries : 20 });
           pend = null; extra = {};
         }
         continue;
@@ -3378,19 +3787,21 @@ function parseRobin(text) {
         if (cands.length) { st.selectors = sels(cands); }
         if (act === "after" || act === "afterDigits") { st.key = unvar(val); }
         st.name = has(extra, "name") ? extra.name : "取得値";
-        loop.push(framed(st, a));
+        push(framed(st, a));
       } else if (pend === "download") {
         st = { type: "download", selectors: sels(cands) };
         if (act === "saveLink") { st.saveLink = true; }
-        loop.push(framed(st, a));
+        push(framed(st, a));
       } else if (pend === "assertText") {
         st = { type: "assertText", text: unvar(val) };
         if (extra.timeout) { st.timeout = extra.timeout; }
-        loop.push(st);
+        push(st);
       } else if (act === "fill") {
-        loop.push(framed({ type: "change", value: unvar(val), selectors: sels(cands) }, a));
+        push(framed({ type: "change", value: unvar(val), selectors: sels(cands) }, a));
+      } else if (act === "typeKeys") {
+        push(framed({ type: "change", value: unvar(val), selectors: sels(cands), typeKeys: true }, a));
       } else if (act === "click") {
-        loop.push(framed({ type: "click", selectors: sels(cands) }, a));
+        push(framed({ type: "click", selectors: sels(cands) }, a));
       } else {
         notes.push("読めない操作を飛ばしました: " + act);
       }
@@ -3483,6 +3894,7 @@ function stepLabel(st) {
       (chk ? "（確かめる " + chk.cells + "）" : "");
   }
   if (t === "screenshot") { return "エビデンス"; }
+  if (t === "press") { return (st.key || "Enter") + " キー"; }
   if (t === "comment") { return "コメント「" + g("text") + "」"; }
   return t;
 }
@@ -4203,6 +4615,15 @@ function buildRobin(batch, opt) {
   }
   marks.concat(carry).forEach(function (c) { if (cols.indexOf(c) < 0) { cols.push(c); } });
   // ダウンロードだけで画面を撮らないフローは、エビデンスの列に落ちてきたファイルの場所を入れる
+  // 別のサイトの埋め込み画面の中の操作・キーの操作があるか（要る命令の URL だけを用意する）
+  var usesXframe = loopSteps.some(function (st) { return !!xframeOf(st); });
+  var xhosts = [];
+  loopSteps.forEach(function (st) {
+    var hh = xframeOf(st) ? frameHost(st) : "";
+    if (hh && xhosts.indexOf(hh) < 0) { xhosts.push(hh); }
+  });
+  xhosts.sort();
+  var usesPress = loopSteps.some(function (st) { return st.type === "press" || (st.type === "change" && st.typeKeys); });
   var dlOnly = loopSteps.some(function (st) { return st.type === "download"; }) &&
                !loopSteps.some(function (st) { return st.type === "screenshot"; });
 
@@ -4427,6 +4848,10 @@ function buildRobin(batch, opt) {
   A("# PAD は長すぎる 1 行を貼り付けても黙って無視するため、短い行に分けて継ぎ足す。");
   A("# （%JsAct% は直前までの内容。順番どおりに貼ること）");
   robinJsChunks(jsOne).forEach(A);
+  if (loopSteps.some(function (s) { return xframeOf(s) && frameHost(s); })) {
+    A("# 埋め込み画面（iframe）を、読み込んだ先のサイト名で探す JavaScript（同じく継ぎ足す）");
+    robinJsChunks(FRAME_FIND_JS, 100, "FrameFindJs").forEach(A);
+  }
   A("# ※ 継ぎ足しがうまくいかない場合は、共通 JavaScript（変換器のコピー機能、または");
   A("#   Python 版が同時に出力する .jsact ファイル）の中身を「変数の設定」アクション");
   A("#   （変数名 JsAct）の値の欄に手で貼り付けてもよい。");
@@ -4714,6 +5139,18 @@ function buildRobin(batch, opt) {
   A("SET SessionOk TO True");
   A("# 以降で使い回す URL を組み立てておく（1 行を短く保つため）");
   A("SET ExecUrl TO $'''%DriverUrl%/session/%SessionId%/execute/sync'''");
+  if (usesXframe) {
+    A("# 埋め込み画面（別のサイト）の中へ切り替える命令");
+    A("SET FrameUrl TO $'''%DriverUrl%/session/%SessionId%/frame'''");
+  }
+  if (xhosts.length) {
+    A("# ブラウザーの「戻る」（開き直した埋め込み画面から元の画面へ戻る）");
+    A("SET BackUrl TO $'''%DriverUrl%/session/%SessionId%/back'''");
+  }
+  if (usesPress) {
+    A("# キーの操作を本物のキー入力として送る命令");
+    A("SET ActionsUrl TO $'''%DriverUrl%/session/%SessionId%/actions'''");
+  }
   A("SET GoUrl TO $'''%DriverUrl%/session/%SessionId%/url'''");
   A("SET RectUrl TO $'''%DriverUrl%/session/%SessionId%/window/rect'''");
   A("SET ShotUrl TO $'''%DriverUrl%/session/%SessionId%/screenshot'''");
@@ -5051,12 +5488,32 @@ function buildRobin(batch, opt) {
     "IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8");
   A(inner + "File.WriteText File: RunMark TextToWrite: $'''実行中,%RowId%''' AppendNewLine: True " +
     "IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8");
+  // 前の件が埋め込み画面の中で失敗して次へ進んだときのために、いちばん外の画面から始める
+  if (usesXframe) {
+    L = L.concat(robinFrameTop(inner));
+    xhosts.forEach(function (h) { L = L.concat(robinLeaveHostPage(h, inner)); });
+    if (xhosts.length) { A(inner + "SET CdpTgtBefore TO $'''null'''"); }
+  }
   A("");
 
-  var m = 0;
+  var m = 0, xfCur = null;
   for (var li = 0; li < loopSteps.length; li++) {
     var lst = loopSteps[li], lt = lst.type;
-    GEN.frame = frameOf(lst);
+    if (lt !== "comment") {
+      var xf = xframeOf(lst);
+      var xk = xf !== null ? [xf, frameHost(lst)] : null;
+      if (JSON.stringify(xk) !== JSON.stringify(xfCur)) {
+        if (xfCur !== null) { L = L.concat(robinFrameTop(inner, xfCur[1])); }
+        if (xf !== null) {
+          L = L.concat(robinFrameIn(xf, inner, frameHost(lst)));
+          if (frameHost(lst)) { L = L.concat(robinFail(inner, capVals)); }
+        }
+        xfCur = xk;
+      }
+    }
+    // 埋め込み画面の中へ切り替えたあとは、その画面がいちばん外になる
+    GEN.frame = xfCur !== null ? null : frameOf(lst);
+    if (lt !== "comment" && xfCur === null && nextOpensHost(loopSteps, li)) { L = L.concat(robinSnapshotFrames(inner)); }
     if (lt === "comment") { A(inner + "# 💬 " + safeComment(lst.text || "", cols)); continue; }
     if (lt === "screenshot") {
       L = L.concat(robinWaitIdle(inner));
@@ -5117,6 +5574,14 @@ function buildRobin(batch, opt) {
       A("");
       continue;
     }
+    if (lt === "change" && lst.typeKeys) {
+      m += 1;
+      L = L.concat(robinTypeKeys(lst, inner, m, cols));
+      L = L.concat(robinFail(inner, capVals));
+      A(inner + "WAIT 1");
+      A("");
+      continue;
+    }
     if (lt === "click" || lt === "doubleClick" || lt === "change") {
       m += 1;
       var lc = candidates(lst);
@@ -5128,7 +5593,16 @@ function buildRobin(batch, opt) {
       A("");
       continue;
     }
+    if (lt === "press") {
+      m += 1;
+      L = L.concat(robinPress(lst, inner, m, cols));
+      L = L.concat(robinFail(inner, capVals));
+      A(inner + "WAIT 1");
+      A("");
+      continue;
+    }
   }
+  if (xfCur !== null) { L = L.concat(robinFrameTop(inner, xfCur[1])); A(""); }
 
   GEN.frame = null;
   A(inner + "# ここまで来たら成功");
@@ -5298,6 +5772,7 @@ root.PadConvert = {
   flowSummary: flowSummary,
   padCopyNormalize: padCopyNormalize,
   STEP_WAIT: STEP_WAIT,
+  FRAME_FIND_JS: FRAME_FIND_JS,
   shotFmt: shotFmt,
   checkOf: checkOf,
   batchToSteps: batchToSteps,

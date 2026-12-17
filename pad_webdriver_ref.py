@@ -144,7 +144,7 @@ function hiddenEl(el) {
   if (deadEl(el)) { return true; }
   try {
     var v = el.ownerDocument.defaultView;
-    for (var p = el; p && p.nodeType === 1; p = p.parentElement) {
+    for (var p = el; p && p.nodeType === 1; p = p.parentElement || (p.parentNode && p.parentNode.host) || null) {
       var cs = v.getComputedStyle(p);
       if (cs && (cs.display === `none` || cs.visibility === `hidden`)) { return true; }
     }
@@ -156,6 +156,65 @@ function qs(doc, sel) {
 }
 function qsa(doc, sel) {
   try { return doc.querySelectorAll(sel); } catch (e) { return []; }
+}
+function splitDesc(sel) {
+  var toks = [], cur = ``, depth = 0;
+  for (var k = 0; k < sel.length; k++) {
+    var ch = sel.charAt(k);
+    if (ch === `[` || ch === `(`) { depth++; }
+    if (ch === `]` || ch === `)`) { depth--; }
+    if (ch === ` ` && depth === 0) { if (cur) { toks.push(cur); } cur = ``; continue; }
+    cur += ch;
+  }
+  if (cur) { toks.push(cur); }
+  var out = [];
+  for (var t = 0; t < toks.length; t++) {
+    var tk = toks[t], n = out.length;
+    var glue = n && (tk === `>` || tk === `+` || tk === `~` || out[n - 1].slice(-1) === `>` ||
+      out[n - 1].slice(-1) === `+` || out[n - 1].slice(-1) === `~` || tk.charAt(0) === `>`);
+    if (glue) { out[n - 1] = out[n - 1] + ` ` + tk; } else { out.push(tk); }
+  }
+  return out;
+}
+function deepIn(root, sel, out, seen) {
+  var hits = qsa(root, sel);
+  for (var k = 0; k < hits.length; k++) { if (!seen.has(hits[k])) { seen.add(hits[k]); out.push(hits[k]); } }
+  if (root.shadowRoot) { deepIn(root.shadowRoot, sel, out, seen); }
+  var all = qsa(root, `*`);
+  for (var m = 0; m < all.length; m++) { if (all[m].shadowRoot) { deepIn(all[m].shadowRoot, sel, out, seen); } }
+  return out;
+}
+function deepQuery(doc, sel) {
+  var parts = splitDesc(String(sel).trim());
+  if (String(sel).indexOf(`,`) >= 0) { parts = [String(sel).trim()]; }
+  var cur = [doc];
+  for (var p = 0; p < parts.length && cur.length; p++) {
+    var nxt = [], seen = new Set();
+    for (var c = 0; c < cur.length; c++) { deepIn(cur[c], parts[p], nxt, seen); }
+    cur = nxt;
+  }
+  return parts.length ? cur : [];
+}
+function shadowRoots(root, out) {
+  var all = qsa(root, `*`);
+  for (var m = 0; m < all.length; m++) {
+    if (all[m].shadowRoot) { out.push(all[m].shadowRoot); shadowRoots(all[m].shadowRoot, out); }
+  }
+  return out;
+}
+function deepTextAll(doc, t) {
+  var out = [], roots = shadowRoots(doc, []);
+  for (var r2 = 0; r2 < roots.length; r2++) {
+    var els = qsa(roots[r2], `*`);
+    for (var e2 = 0; e2 < els.length; e2++) {
+      var x = els[e2];
+      if (String(x.tagName || ``).toLowerCase() === `script`) { continue; }
+      var own = ``;
+      for (var c2 = x.firstChild; c2; c2 = c2.nextSibling) { if (c2.nodeType === 3) { own += c2.nodeValue; } }
+      if (own.trim() === t) { out.push(x); }
+    }
+  }
+  return out;
 }
 function byXPath(doc, xp) {
   try { return doc.evaluate(xp, doc, null, 9, null).singleNodeValue; }
@@ -189,7 +248,7 @@ function inClickable(el) {
 }
 function pickEl(list) {
   if (!list || !list.length) { return null; }
-  if (action === `click` || action === `fill`) {
+  if (action === `click` || action === `fill` || action === `text`) {
     var vis = [];
     for (var h = 0; h < list.length; h++) { if (LOOSE ? !deadEl(list[h]) : !hiddenEl(list[h])) { vis.push(list[h]); } }
     if (!vis.length) { return null; }
@@ -211,42 +270,64 @@ function findIn(doc, sel) {
     if (sel.indexOf(`xpath/`) === 0) { return pickEl(byXPathAll(doc, sel.slice(6))); }
     if (sel.indexOf(`text/`) === 0) {
       var t = sel.slice(5).trim();
-      return byXPath(doc, `//*[not(self::script) and normalize-space(text())=` + lit(t) + `]`);
+      var tl = byXPathAll(doc, `//*[not(self::script) and normalize-space(text())=` + lit(t) + `]`);
+      return pickEl(tl) || pickEl(deepTextAll(doc, t));
     }
     if (sel.indexOf(`aria/`) === 0) {
       var n = sel.slice(5).split(`[`)[0].trim();
       var el = qs(doc, `[aria-label=` + lit(n) + `]`)
             || qs(doc, `[title=` + lit(n) + `]`)
             || qs(doc, `[alt=` + lit(n) + `]`);
-      if (el) { return el; }
+      if (el && !hiddenEl(el)) { return el; }
       el = byXPath(doc, `//*[not(self::script) and (@aria-label=` + lit(n)
                    + ` or @title=` + lit(n) + ` or @alt=` + lit(n) + `)]`);
-      if (el) { return el; }
-      return byXPath(doc, `//*[not(self::script) and normalize-space(text())=`
-                     + lit(n) + `]`);
+      if (el && !hiddenEl(el)) { return el; }
+      var al = qsa(doc, `[aria-label=` + lit(n) + `], [title=` + lit(n) + `], [alt=` + lit(n) + `]`);
+      var ah = pickEl(al);
+      if (ah) { return ah; }
+      var at2 = pickEl(byXPathAll(doc, `//*[not(self::script) and normalize-space(text())=` + lit(n) + `]`));
+      if (at2) { return at2; }
+      var ad = pickEl(deepQuery(doc, `[aria-label=` + lit(n) + `], [title=` + lit(n) + `], [alt=` + lit(n) + `]`));
+      if (ad) { return ad; }
+      ad = pickEl(deepTextAll(doc, n));
+      if (ad) { return ad; }
+      return el || pickEl(al);
     }
     if (sel.indexOf(`row/`) === 0) {
       var key = sel.slice(4).trim();
+      var scope = ``;
+      var at = key.indexOf(`@@`);
+      if (at >= 0) { scope = key.slice(at + 2).trim(); key = key.slice(0, at).trim(); }
       if (!key) { return null; }
+      var heads = scope ? doc.querySelectorAll(`h1, h2, h3, h4, [role=heading]`) : [];
       var rows = doc.querySelectorAll(`tr`);
       for (var r = 0; r < rows.length; r++) {
         var txt = (rows[r].innerText || ``) + (rows[r].textContent || ``);
         if (txt.indexOf(key) < 0) { continue; }
+        if (scope) {
+          var near = null;
+          for (var h = 0; h < heads.length; h++) {
+            if (heads[h].compareDocumentPosition(rows[r]) & 4) { near = heads[h]; }
+          }
+          if (!near || (near.textContent || ``).indexOf(scope) < 0) { continue; }
+        }
         var hit = rows[r].querySelector(`a[href], button, input[type=image]`);
         if (!hit) { hit = rows[r].querySelector(`a, img`); }
         if (hit) { return hit; }
       }
       return null;
     }
-    if (sel.indexOf(`pierce/`) === 0) { sel = sel.slice(7); }
-    return pickEl(qsa(doc, sel));
+    if (sel.indexOf(`pierce/`) === 0) { return pickEl(deepQuery(doc, sel.slice(7))); }
+    var plain = pickEl(qsa(doc, sel));
+    if (plain) { return plain; }
+    return pickEl(deepQuery(doc, sel));
   } catch (e) { return null; }
 }
 function find(sel) {
   var docs = allDocs();
   for (var j = 0; j < docs.length; j++) {
     var hit = findIn(docs[j], sel);
-    if (hit && (action === `click` || action === `fill`) && (LOOSE ? deadEl(hit) : hiddenEl(hit))) { hit = null; }
+    if (hit && (action === `click` || action === `fill` || action === `text`) && (LOOSE ? deadEl(hit) : hiddenEl(hit))) { hit = null; }
     if (hit) { return hit; }
   }
   return null;
@@ -369,7 +450,17 @@ if (action === `exists`) {
   }
   return { ok: txt.indexOf(value) >= 0, used: null };
 }
-var passes = (action === `click` || action === `fill`) ? 2 : 1;
+var passes = (action === `click` || action === `fill` || action === `focus` || action === `typeKeys`) ? 2 : 1;
+function editable(x) {
+  if (!x) { return false; }
+  var tg = (x.tagName || ``).toLowerCase();
+  return tg === `input` || tg === `textarea` || x.isContentEditable === true;
+}
+function deepActive() {
+  var a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; }
+  return a;
+}
 for (var n = 0; n < cands.length * passes; n++) {
   var i = n < cands.length ? n : n - cands.length;
   LOOSE = n >= cands.length;
@@ -379,6 +470,35 @@ for (var n = 0; n < cands.length * passes; n++) {
     try { el.scrollIntoView({ block: `center` }); } catch (e) {}
     window.__padClickAt = Date.now();
     el.click();
+  } else if (action === `typeKeys`) {
+    if (!editable(el)) {
+      var innerEl = el.querySelector ? el.querySelector(`input, textarea`) : null;
+      var act0 = deepActive();
+      el = innerEl || (editable(act0) ? act0 : el);
+    }
+    try { el.scrollIntoView({ block: `center` }); } catch (e) {}
+    el.focus();
+    try { if (el.select) { el.select(); } } catch (e) {}
+    var ks = [];
+    var chars = Array.from(String(value));
+    for (var kc = 0; kc < chars.length; kc++) {
+      ks.push({ type: `keyDown`, value: chars[kc] });
+      ks.push({ type: `keyUp`, value: chars[kc] });
+    }
+    return { ok: true, used: cands[i], text: JSON.stringify({ actions: [{ type: `key`, id: `kb`, actions: ks }] }) };
+  } else if (action === `focus`) {
+    if (!editable(el)) {
+      var innerF = el.querySelector ? el.querySelector(`input, textarea`) : null;
+      var actF = deepActive();
+      el = innerF || (editable(actF) ? actF : el);
+    }
+    try { el.scrollIntoView({ block: `center` }); } catch (e) {}
+    var gotK = false;
+    var onK = function () { gotK = true; };
+    el.addEventListener(`focus`, onK);
+    el.focus();
+    if (!gotK) { try { el.dispatchEvent(new FocusEvent(`focus`)); } catch (e) {} }
+    el.removeEventListener(`focus`, onK);
   } else if (action === `fill`) {
     var gotF = false, gotB = false;
     var onF = function () { gotF = true; };
@@ -730,7 +850,7 @@ def write_trace(trace: list, path: str, batch_title: str) -> str:
     return os.path.abspath(path)
 
 
-def _robin_js_chunks(js: str, width: int = 100) -> list:
+def _robin_js_chunks(js: str, width: int = 100, var: str = "JsAct") -> list:
     """長い 1 行は PAD への貼り付けで無視されるため、JS を短い行に分割して連結する。
 
       SET JsAct TO $'''<1つ目>'''
@@ -747,8 +867,8 @@ def _robin_js_chunks(js: str, width: int = 100) -> list:
         i = end
     lines = []
     for n, c in enumerate(chunks):
-        head = "" if n == 0 else "%JsAct%"
-        lines.append(f"SET JsAct TO $'''{head}{c}'''")
+        head = "" if n == 0 else f"%{var}%"
+        lines.append(f"SET {var} TO $'''{head}{c}'''")
     return lines
 
 
@@ -2145,6 +2265,253 @@ def _robin_act_retry(indent: str) -> list:
     ]
 
 
+# キーの操作（press）。WebDriver の「操作の並び」（/actions）で、本物のキー入力として送る。
+# 画面の中で作った偽のキー入力（JavaScript の KeyboardEvent）は、Salesforce の検索窓などが
+# 受け付けないことがあるため。値は W3C の決まりのキー番号（Enter は U+E007）
+PRESS_KEYS = {"Enter": "\\\\uE007", "Tab": "\\\\uE004", "Escape": "\\\\uE00C"}
+
+
+def _robin_press(st: dict, indent: str, step_no: int, cols: list) -> list:
+    """キーを押す。目印があれば先にその要素へフォーカスを合わせてから送る。
+
+    キー操作はフォーカスのある要素に届く。入力のあとフォーカスを外す設定や、
+    JavaScript の click() ではフォーカスが移らないため、明示的に focus() する。"""
+    key = str(st.get("key", "Enter"))
+    code = PRESS_KEYS.get(key, PRESS_KEYS["Enter"])
+    cands = _candidates(st)
+    out = [f"{indent}# {key} キーを押す（キーボードの操作として送る）"]
+    if cands:
+        out += _robin_act(cands, "focus", "", indent, f"press {cands[0]}", step_no, cols)
+        out += [f"{indent}IF RowError = {_robin_str('')} THEN"]
+        body_ind = indent + "    "
+    else:
+        body_ind = indent
+    body = ('{"actions": [{"type": "key", "id": "kb", "actions": '
+            '[{"type": "keyDown", "value": "' + code + '"}, {"type": "keyUp", "value": "' + code + '"}]}]}')
+    out += [f"{body_ind}SET KeyBody TO $'''{body}'''",
+            _web("ActionsUrl", "Post", "KeyBody", "KeyResp", "KeyStatus", body_ind),
+            f"{body_ind}IF KeyStatus <> 200 THEN",
+            f"{body_ind}    SET RowError TO $'''ステップ{step_no}（{key} キー）で WebDriver が"
+            "エラーを返しました（HTTP %KeyStatus%）'''",
+            f"{body_ind}END"]
+    if cands:
+        out.append(f"{indent}END")
+    return out
+
+
+def _robin_type_keys(st: dict, indent: str, step_no: int, cols: list) -> list:
+    """値をキー入力として 1 文字ずつ打ち込む（change の typeKeys）。
+
+    JavaScript で value を入れても、画面の部品（Salesforce の全体検索など）が
+    受け付けないことがある。共通 JS で入力欄にフォーカスを合わせて中身を選び、
+    打ち込むキーの並びを作らせて、それを WebDriver の /actions で送る。"""
+    cands = _candidates(st)
+    value = st.get("value", "")
+    i2 = indent + "    "
+    out = [f"{indent}# 値をキー入力として打ち込む（画面が JavaScript で入れた値を受け付けないため）"]
+    out += _robin_act(cands, "typeKeys", value, indent, f"type {cands[0] if cands else ''}", step_no, cols)
+    out += [f"{indent}IF RowError = {_robin_str('')} THEN",
+            f"{i2}SET KeyBody TO ActObj['value']['text']",
+            _web("ActionsUrl", "Post", "KeyBody", "KeyResp", "KeyStatus", i2),
+            f"{i2}IF KeyStatus <> 200 THEN",
+            f"{i2}    SET RowError TO $'''ステップ{step_no}（キー入力）で WebDriver が"
+            "エラーを返しました（HTTP %KeyStatus%）'''",
+            f"{i2}END",
+            f"{indent}END"]
+    return out
+
+
+def _xframe_of(st: dict):
+    """別のサイトの埋め込み画面（Box など）の中の操作なら、録画のフレーム番号の並び。
+
+    録画で target が "main" 以外（埋め込み画面の URL）になっているステップに、
+    変換器が crossFrame を付ける。別のサイトの画面は、ページの外の JavaScript からは
+    読めない（ブラウザーの決まり）ので、WebDriver で画面の中へ切り替えてから操作する。"""
+    f = st.get("frame")
+    if st.get("crossFrame") and isinstance(f, list) and f and \
+            all(isinstance(x, int) and not isinstance(x, bool) for x in f):
+        return f
+    return None
+
+
+def _robin_frame_top(indent: str, host: str = "") -> list:
+    """埋め込み画面から、いちばん外の画面へ戻る。
+
+    サイト名で開き直した画面（host あり）は、ブラウザーの「戻る」で元の画面へ戻る。"""
+    if host:
+        return [f"{indent}# 埋め込み画面から元の画面へ戻る",
+                f"{indent}# （{host} の画面を開き直していたので、ブラウザーの「戻る」で戻る）",
+                f"{indent}SET BackBody TO $'''{{}}'''",
+                _web("BackUrl", "Post", "BackBody", "BackResp", "BackStatus", indent)]
+    return [f"{indent}# 埋め込み画面から元の画面へ戻る",
+            f"{indent}SET FrameBody TO $'''{{\"id\": null}}'''",
+            _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", indent)]
+
+
+def _next_opens_host(steps: list, i: int) -> bool:
+    """i 番目の次の手順（コメントを除く）が、サイト名で開き直す埋め込み画面の中の手順か。"""
+    for nx in steps[i + 1:]:
+        if nx.get("type") == "comment":
+            continue
+        return bool(_xframe_of(nx) and _frame_host(nx))
+    return False
+
+
+def _robin_snapshot_frames(indent: str) -> list:
+    """次の手順で開く埋め込み画面を見分けるため、今ある埋め込み画面（CDP の Target.getTargets）を控える。
+
+    Salesforce は前に開いたレコードのタブを裏に残すので、前の件の Box の画面も残っている。
+    控えておいた画面を除けば、この件で新しく開いた Box の画面だけが残る。"""
+    i2 = indent + "    "
+    return [f"{indent}# 次の手順で開く埋め込み画面を見分けるため、今ある埋め込み画面を控えておく",
+            f"{indent}SET CdpTgtBody TO $'''{{\"cmd\": \"Target.getTargets\", \"params\": {{}}}}'''",
+            _web("CdpUrl", "Post", "CdpTgtBody", "CdpTgtBefore", "CdpTgtBeforeStatus", indent),
+            f"{indent}IF CdpTgtBeforeStatus <> 200 THEN",
+            f"{i2}SET CdpTgtBefore TO $'''null'''",
+            f"{indent}END"]
+
+
+def _robin_leave_host_page(host: str, indent: str) -> list:
+    """前の件が、開き直した埋め込み画面（host）の中で止まっていたら、元の画面へ戻る。"""
+    i2, i3 = indent + "    ", indent + "        "
+    return [f"{indent}# 前の件が {host} の画面で止まっていたら、ブラウザーの「戻る」で元の画面へ戻る",
+            f"{indent}SET HrefBody TO $'''{{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", "
+            f"\"args\": [\"{host}\"]}}'''",
+            _web("ExecUrl", "Post", "HrefBody", "HrefResp", "HrefStatus", indent),
+            f"{indent}IF HrefStatus = 200 THEN",
+            f"{i2}Variables.ConvertJsonToCustomObject Json: HrefResp CustomObject=> HrefObj",
+            f"{i2}IF HrefObj['value'] = True THEN",
+            f"{i3}SET BackBody TO $'''{{}}'''",
+            _web("BackUrl", "Post", "BackBody", "BackResp", "BackStatus", i3),
+            f"{i2}END",
+            f"{indent}END"]
+
+
+# 埋め込み画面（iframe）のうち、読み込んだ先のアドレスにサイト名を含むものを探して、そのアドレスを返す。
+# 部品の中（shadow DOM）と、同じサイトの埋め込み画面の中も探し、見えているものを優先する。
+# Salesforce の「資料」タブの Box は、Salesforce の埋め込み画面の中にさらに埋め込まれていて、
+# WebDriver では中へ切り替えられない（応答 404）。そこで Box のアドレスを取り出して、その画面を開き直す。
+# Robin のリテラルと JSON の文字列に入れるので、引用符とバックスラッシュは使わない。
+FRAME_FIND_JS = (
+    "var h = arguments[0], vis = [], hid = []; "
+    "function walk(r) { var fs = r.querySelectorAll(`iframe, frame`); "
+    "for (var i = 0; i < fs.length; i++) { var f = fs[i]; "
+    "if (f.getClientRects().length > 0) { vis.push(f); } else { hid.push(f); } "
+    "var d = null; try { d = f.contentDocument; } catch (e) { d = null; } "
+    "if (d && d.documentElement) { walk(d); } } "
+    "var es = r.querySelectorAll(`*`); "
+    "for (var j = 0; j < es.length; j++) { if (es[j].shadowRoot) { walk(es[j].shadowRoot); } } } "
+    "walk(document); "
+    "var cdp = arguments[1], th = [], hits = [], old = [], bf = arguments[2]; "
+    "if (bf && bf.value && bf.value.targetInfos) { for (var b = 0; b < bf.value.targetInfos.length; b++) { "
+    "old.push(bf.value.targetInfos[b].targetId); } } "
+    "if (cdp && cdp.value && cdp.value.targetInfos) { var ti = cdp.value.targetInfos; "
+    "for (var t = 0; t < ti.length; t++) { if (ti[t].type !== `iframe` || old.indexOf(ti[t].targetId) >= 0) { continue; } "
+    "var tu = String(ti[t].url || ``), thn = ``; try { thn = new URL(tu).hostname; } catch (e) { thn = ``; } "
+    "if (thn && th.indexOf(thn) < 0) { th.push(thn); } "
+    "if (tu.indexOf(`http`) === 0 && tu.indexOf(h) >= 0) { hits.push(tu); } } "
+    "var pp = location.pathname.split(`/`), ri = pp.indexOf(`r`), rid = ri >= 0 ? (pp[ri + 2] || ``) : ``; "
+    "var mine = []; for (var m = 0; m < hits.length; m++) { if (rid && hits[m].indexOf(rid) >= 0) { mine.push(hits[m]); } } "
+    "if (hits.length === 1) { return { ok: true, url: hits[0], n: ti.length, hosts: th.join(` `) }; } "
+    "if (mine.length === 1) { return { ok: true, url: mine[0], n: ti.length, hosts: th.join(` `) }; } "
+    "if (hits.length > 1) { return { ok: false, n: ti.length, hosts: h + ` の画面が ` + hits.length + ` 個あり、どれか決められません` }; } } "
+    "var list = vis.concat(hid), hs = []; "
+    "for (var q = 0; q < list.length; q++) { var hn = ``; "
+    "try { hn = new URL(list[q].src, location.href).hostname; } catch (e) { hn = ``; } "
+    "if (hn && hs.indexOf(hn) < 0) { hs.push(hn); } } "
+    "var res = { ok: false, n: list.length, hosts: hs.join(` `) + (th.length ? ` / iframe: ` + th.join(` `) : ``) }; "
+    "for (var p = 0; p < list.length; p++) { var u = String(list[p].src || ``); "
+    "if (u.indexOf(`http`) === 0 && u.indexOf(h) >= 0) { res.ok = true; res.url = u; return res; } } "
+    "return res;")
+
+
+def _frame_host(st: dict) -> str:
+    """埋め込み画面のサイト名。Robin と JSON にそのまま入れるので、使える文字だけ残す。"""
+    return "".join(ch for ch in str(st.get("frameHost") or "") if ch.isascii() and (ch.isalnum() or ch in ".-"))
+
+
+def _robin_frame_in(path: list, indent: str, host: str = "") -> list:
+    """埋め込み画面（別のサイト）の中へ切り替える。遅れて出るので、切り替えられるまで待つ（最大 StepWait 秒）。
+
+    サイト名（host）があれば、src にその名前を含む iframe を探して切り替える。
+    Salesforce は前に開いた画面の iframe も残すので、番号だと別の画面に入ることがある。"""
+    i2, i3 = indent + "    ", indent + "        "
+    mark = f"# 埋め込み画面（別のサイト）の中へ切り替える frame={json.dumps(path)}" + (f" host={host}" if host else "")
+    out = [f"{indent}{mark}",
+           f"{indent}SET FrameOk TO False",
+           f"{indent}SET FrameWaited TO 0",
+           f"{indent}LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
+           f"{i2}SET FrameBody TO $'''{{\"id\": null}}'''",
+           _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", i2)]
+    if host:
+        return _robin_frame_in_host(path, indent, host)
+    for n, idx in enumerate(path):
+        cond = "" if n == 0 else f"{i2}IF FrameStatus = 200 THEN"
+        ind = i2 if n == 0 else i3
+        if cond:
+            out.append(cond)
+        out += [f"{ind}SET FrameBody TO $'''{{\"id\": {int(idx)}}}'''",
+                _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ind)]
+        if cond:
+            out.append(f"{i2}END")
+    out += [f"{i2}IF FrameStatus = 200 THEN",
+            f"{i2}    SET FrameOk TO True",
+            f"{i2}ELSE",
+            f"{i2}    WAIT 1",
+            f"{i2}    SET FrameWaited TO FrameWaited + 1",
+            f"{i2}END",
+            f"{indent}END"]
+    return out
+
+
+def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
+    """サイト名で埋め込み画面を探し、そのアドレスで開き直す（最大 StepWait 秒）。
+
+    Salesforce の部品の中や、Salesforce の埋め込み画面の中にある iframe へは、WebDriver で
+    切り替えられない（応答 404）。そこで、埋め込み画面のアドレス（src）を JavaScript で取り出し、
+    同じタブでその画面を開く。読み取りが終わったら、ブラウザーの「戻る」で元の画面へ戻る。
+    アドレスはログに書かない（Box のアドレスにはログイン用の文字が入っていることがある）。"""
+    i2, i3, i4 = indent + "    ", indent + "        ", indent + "            "
+    return [
+        f"{indent}# 埋め込み画面（別のサイト）の中へ切り替える frame={json.dumps(path)} host={host}",
+        f"{indent}# （{host} の埋め込み画面のアドレスを取り出して、その画面を開き直す）",
+        f"{indent}SET FrameOk TO False",
+        f"{indent}SET FrameWaited TO 0",
+        f"{indent}SET FrameHosts TO $''''''",
+        f"{indent}SET FrameStatus TO 0",
+        f"{indent}LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
+        f"{i2}# 別のサイトの埋め込み画面（Box）のアドレスは、ブラウザーの管理情報（CDP の Target.getTargets）から取る",
+        f"{i2}SET CdpTgtBody TO $'''{{\"cmd\": \"Target.getTargets\", \"params\": {{}}}}'''",
+        _web("CdpUrl", "Post", "CdpTgtBody", "CdpTgtResp", "CdpTgtStatus", i2),
+        f"{i2}IF CdpTgtStatus <> 200 THEN",
+        f"{i3}SET CdpTgtResp TO $'''null'''",
+        f"{i2}END",
+        f"{i2}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\", %CdpTgtResp%, %CdpTgtBefore%]}}'''",
+        _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", i2),
+        f"{i2}IF FindStatus = 200 THEN",
+        f"{i3}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+        f"{i3}SET FrameHosts TO FindObj['value']['hosts']",
+        f"{i3}IF FindObj['value']['ok'] = True THEN",
+        f"{i4}SET FrameSrc TO FindObj['value']['url']",
+        f"{i4}SET FrameGo TO $'''{{\"url\": \"%FrameSrc%\"}}'''",
+        _web("GoUrl", "Post", "FrameGo", "FrameResp", "FrameStatus", i4),
+        f"{i4}IF FrameStatus = 200 THEN",
+        f"{i4}    SET FrameOk TO True",
+        f"{i4}END",
+        f"{i3}END",
+        f"{i2}END",
+        f"{i2}IF FrameOk = False THEN",
+        f"{i3}WAIT 1",
+        f"{i3}SET FrameWaited TO FrameWaited + 1",
+        f"{i2}END",
+        f"{indent}END",
+        f"{indent}IF FrameOk = False THEN",
+        f"{i2}SET RowError TO $'''埋め込み画面（{host}）を開けませんでした"
+        "（この画面の埋め込み画面: %FrameHosts%／応答 %FindStatus% %FrameStatus%）'''",
+        f"{indent}END",
+    ]
+
+
 def _robin_act_best_effort(cands: list, action: str, value: str, indent: str,
                            note: str, cols: list) -> list:
     """復帰処理や後片付け用。成否を判定せず、通るところまで進める。"""
@@ -2438,7 +2805,7 @@ def parse_robin(text: str):
     def act_at(i):
         """i 行目の操作。目印の候補は直前のコメントで録画の並びに戻す。"""
         a = _act_args(lines[i])
-        if a and a[1] in ("click", "fill") and i > 0:
+        if a and a[1] in ("click", "fill", "focus", "typeKeys") and i > 0:
             a = [_first_from_note(a[0], lines[i - 1])] + a[1:]
         return a
 
@@ -2590,12 +2957,40 @@ def parse_robin(text: str):
     l1 = find(lambda ln: ln == "# ここまで来たら成功", l0)
     loop = []
     pend, extra = None, {}
+    xf_cur = None
+    xf_host = ""
+
+    def push(st):
+        """埋め込み画面（別のサイト）の中の操作なら、フレームの番号と crossFrame を戻す。"""
+        if xf_cur is not None and st.get("type") not in ("comment", "screenshot"):
+            st["frame"] = list(xf_cur)
+            st["crossFrame"] = True
+            if xf_host:
+                st["frameHost"] = xf_host
+        loop.append(st)
     for i in range(l0 + 1 if l0 >= 0 else len(lines), l1 if l1 >= 0 else len(lines)):
         ln = lines[i]
-        if ln.startswith("# 💬 "):
-            loop.append({"type": "comment", "text": unvar(ln[len("# 💬 "):])})
+        if ln.startswith("# 埋め込み画面（別のサイト）の中へ切り替える frame="):
+            tail = ln.split("frame=", 1)[1]
+            xf_host = tail.split(" host=", 1)[1].strip() if " host=" in tail else ""
+            try:
+                xf_cur = json.loads(tail.split(" host=", 1)[0])
+            except ValueError:
+                xf_cur = None
+        elif ln == "# 埋め込み画面から元の画面へ戻る":
+            xf_cur = None
+        elif re.match(r"^# (Enter|Tab|Escape) キーを押す", ln):
+            pend, extra = "press", {"key": ln[2:].split(" ", 1)[0]}
+        elif ln.startswith("SET KeyBody TO $" + _Q3) and pend == "press":
+            st = {"type": "press", "key": extra.get("key", "Enter")}
+            if extra.get("selectors"):
+                st["selectors"] = extra["selectors"]
+            push(st)
+            pend, extra = None, {}
+        elif ln.startswith("# 💬 "):
+            push({"type": "comment", "text": unvar(ln[len("# 💬 "):])})
         elif ln.startswith("# エビデンス保存"):
-            loop.append({"type": "screenshot"})
+            push({"type": "screenshot"})
         elif ln.startswith("# 一覧に検索欄が無い画面で"):
             pend, extra = "scrollFind", {}
         elif ln.startswith("# 画面に出た値を読み取って、結果 CSV の「"):
@@ -2622,9 +3017,13 @@ def parse_robin(text: str):
             if a is None:
                 continue
             cands, act, val = a[0], a[1], a[2]
+            if pend == "press":
+                if act in ("focus", "click"):
+                    extra["selectors"] = sels(cands)
+                continue
             if pend == "scrollFind":
                 if act == "exists":
-                    loop.append({"type": "scrollFind", "text": unvar(val),
+                    push({"type": "scrollFind", "text": unvar(val),
                                  "tries": extra.get("tries", 20)})
                     pend, extra = None, {}
                 continue
@@ -2637,21 +3036,24 @@ def parse_robin(text: str):
                 if act in ("after", "afterDigits"):
                     st["key"] = unvar(val)
                 st["name"] = extra.get("name", "取得値")
-                loop.append(framed(st, a))
+                push(framed(st, a))
             elif pend == "download":
                 st = {"type": "download", "selectors": sels(cands)}
                 if act == "saveLink":
                     st["saveLink"] = True
-                loop.append(framed(st, a))
+                push(framed(st, a))
             elif pend == "assertText":
                 st = {"type": "assertText", "text": unvar(val)}
                 if extra.get("timeout"):
                     st["timeout"] = extra["timeout"]
-                loop.append(st)
+                push(st)
             elif act == "fill":
-                loop.append(framed({"type": "change", "value": unvar(val), "selectors": sels(cands)}, a))
+                push(framed({"type": "change", "value": unvar(val), "selectors": sels(cands)}, a))
+            elif act == "typeKeys":
+                push(framed({"type": "change", "value": unvar(val), "selectors": sels(cands),
+                             "typeKeys": True}, a))
             elif act == "click":
-                loop.append(framed({"type": "click", "selectors": sels(cands)}, a))
+                push(framed({"type": "click", "selectors": sels(cands)}, a))
             else:
                 notes.append(f"読めない操作を飛ばしました: {act}")
             pend, extra = None, {}
@@ -3160,6 +3562,8 @@ def _step_label(st: dict) -> str:
                 + (f"（確かめる {chk['cells']}）" if chk else ""))
     if t == "screenshot":
         return "エビデンス"
+    if t == "press":
+        return f"{st.get('key', 'Enter')} キー"
     if t == "comment":
         return f"コメント「{st.get('text', '')}」"
     return t
@@ -3517,6 +3921,11 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     # ダウンロードだけで画面を撮らないフローは、エビデンスの列に落ちてきたファイルの場所を入れる
     dl_only = (any(s.get("type") == "download" for s in loop_steps)
                and not any(s.get("type") == "screenshot" for s in loop_steps))
+    # 別のサイトの埋め込み画面の中の操作・キーの操作があるか（要る命令の URL だけを用意する）
+    uses_xframe = any(_xframe_of(s) for s in loop_steps)
+    xhosts = sorted({_frame_host(s) for s in loop_steps if _xframe_of(s) and _frame_host(s)})
+    uses_press = any(s.get("type") == "press" or (s.get("type") == "change" and s.get("typeKeys"))
+                     for s in loop_steps)
 
     # 起点へ戻る URL（recover が空のときのフォールバックに使う）
     start_url = ""
@@ -3735,6 +4144,10 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A("# （%JsAct% は直前までの内容。順番どおりに貼ること）")
     for line in _robin_js_chunks(js_one):
         A(line)
+    if any(_xframe_of(s) and _frame_host(s) for s in loop_steps):
+        A("# 埋め込み画面（iframe）を、読み込んだ先のサイト名で探す JavaScript（同じく継ぎ足す）")
+        for line in _robin_js_chunks(FRAME_FIND_JS, var="FrameFindJs"):
+            A(line)
     A("# ※ 継ぎ足しがうまくいかない場合は、共通 JavaScript（変換器のコピー機能、または")
     A("#   Python 版が同時に出力する .jsact ファイル）の中身を「変数の設定」アクション")
     A("#   （変数名 JsAct）の値の欄に手で貼り付けてもよい。")
@@ -4028,6 +4441,15 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A("SET SessionOk TO True")
     A("# 以降で使い回す URL を組み立てておく（1 行を短く保つため）")
     A("SET ExecUrl TO $'''%DriverUrl%/session/%SessionId%/execute/sync'''")
+    if uses_xframe:
+        A("# 埋め込み画面（別のサイト）の中へ切り替える命令")
+        A("SET FrameUrl TO $'''%DriverUrl%/session/%SessionId%/frame'''")
+    if xhosts:
+        A("# ブラウザーの「戻る」（開き直した埋め込み画面から元の画面へ戻る）")
+        A("SET BackUrl TO $'''%DriverUrl%/session/%SessionId%/back'''")
+    if uses_press:
+        A("# キーの操作を本物のキー入力として送る命令")
+        A("SET ActionsUrl TO $'''%DriverUrl%/session/%SessionId%/actions'''")
     A("SET GoUrl TO $'''%DriverUrl%/session/%SessionId%/url'''")
     A("SET RectUrl TO $'''%DriverUrl%/session/%SessionId%/window/rect'''")
     A("SET ShotUrl TO $'''%DriverUrl%/session/%SessionId%/screenshot'''")
@@ -4387,12 +4809,34 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
       "IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
     A(f"{inner}File.WriteText File: RunMark TextToWrite: $'''実行中,%RowId%''' AppendNewLine: True "
       "IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8")
+    if uses_xframe:
+        # 前の件が埋め込み画面の中で失敗して次へ進んだときのために、いちばん外の画面から始める
+        L.extend(_robin_frame_top(inner))
+        for _h in xhosts:
+            L.extend(_robin_leave_host_page(_h, inner))
+        if xhosts:
+            A(f"{inner}SET CdpTgtBefore TO $'''null'''")
     A("")
 
     m = 0
-    for st in loop_steps:
-        _GEN["frame"] = _frame_of(st)
+    xf_cur = None
+    for si, st in enumerate(loop_steps):
         t = st.get("type")
+        if t != "comment":
+            xf = _xframe_of(st)
+            xk = (tuple(xf), _frame_host(st)) if xf is not None else None
+            if xk != xf_cur:
+                if xf_cur is not None:
+                    L.extend(_robin_frame_top(inner, xf_cur[1]))
+                if xf is not None:
+                    L.extend(_robin_frame_in(xf, inner, _frame_host(st)))
+                    if _frame_host(st):
+                        L.extend(_robin_fail(inner, _cap_vals))
+                xf_cur = xk
+        # 埋め込み画面の中へ切り替えたあとは、その画面がいちばん外になる
+        _GEN["frame"] = None if xf_cur is not None else _frame_of(st)
+        if t != "comment" and xf_cur is None and _next_opens_host(loop_steps, si):
+            L.extend(_robin_snapshot_frames(inner))
         if t == "comment":
             A(f"{inner}# 💬 {_safe_comment(st.get('text', ''), cols)}")
             continue
@@ -4457,6 +4901,13 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
             L.extend(_robin_fail(inner, _cap_vals))
             A("")
             continue
+        if t == "change" and st.get("typeKeys"):
+            m += 1
+            L.extend(_robin_type_keys(st, inner, m, cols))
+            L.extend(_robin_fail(inner, _cap_vals))
+            A(f"{inner}WAIT 1")
+            A("")
+            continue
         if t in ("click", "doubleClick", "change"):
             m += 1
             cands = _candidates(st)
@@ -4467,6 +4918,16 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
             A(f"{inner}WAIT 1")
             A("")
             continue
+        if t == "press":
+            m += 1
+            L.extend(_robin_press(st, inner, m, cols))
+            L.extend(_robin_fail(inner, _cap_vals))
+            A(f"{inner}WAIT 1")
+            A("")
+            continue
+    if xf_cur is not None:
+        L.extend(_robin_frame_top(inner, xf_cur[1]))
+        A("")
     _GEN["frame"] = None
 
     _ev = "%EvPath%" if dl_only else "%ShotPath%"
@@ -4756,7 +5217,7 @@ def _use_utf8_stdout() -> None:
 # 置いても何も出力されない（起点の確認はループ先頭の要素から自動生成する）。
 SECTION_STEPS = {
     "setup": {"comment", "setViewport", "navigate", "click", "doubleClick", "change"},
-    "loop": {"comment", "screenshot", "assertText", "click", "doubleClick", "change",
+    "loop": {"comment", "screenshot", "assertText", "click", "doubleClick", "change", "press",
              "download", "capture", "scrollFind"},
     "recover": {"comment", "navigate", "click", "doubleClick", "change"},
     "teardown": {"comment", "click", "doubleClick", "change"},

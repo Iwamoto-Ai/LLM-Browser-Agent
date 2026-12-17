@@ -235,6 +235,174 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   check(!r.ok && hit.length === 0, "row/ の値が空なのに行を拾った: " + JSON.stringify(r));
 }
 {
+  // press の前の focus：入力のあとフォーカスを外しても、キーを送る前に入力欄へ戻す
+  const on = runAct('<input id="f"><button id="b">x</button>', ["#f"], "fill", "PM1");
+  check(on.w.document.activeElement.id !== "f", "入力のあとフォーカスが残っている（前提）");
+  const fn = on.w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  const r = fn(["#f"], "focus", "");
+  check(r.ok && on.w.document.activeElement.id === "f", "focus で入力欄にフォーカスが戻らない: " + JSON.stringify(r));
+  check(on.w.document.getElementById("f").value === "PM1", "focus で入力値が変わった");
+}
+{
+  // typeKeys：入力欄にフォーカスして中身を選び、打ち込むキーの並びを返す。
+  // 目印が入力欄でない（検索ボタンなど）ときは、フォーカスのある入力欄を使う
+  const on = runAct('<button id="b" aria-label="検索...">検索...</button><input id="f" value="old">', ["#f"], "typeKeys", "PM1");
+  const d = on.w.document;
+  check(on.res.ok && d.activeElement.id === "f", "typeKeys で入力欄にフォーカスしない: " + JSON.stringify(on.res));
+  const body = JSON.parse(on.res.text);
+  const ks = body.actions[0].actions;
+  check(body.actions[0].type === "key" && ks.length === 6 && ks[0].type === "keyDown" && ks[0].value === "P" &&
+        ks[5].type === "keyUp" && ks[5].value === "1", "キーの並びが違う: " + on.res.text);
+  check(d.getElementById("f").value === "old", "typeKeys は JavaScript で値を書き換えない");
+  const fn = on.w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  d.getElementById("f").focus();
+  const r2 = fn(["#b"], "typeKeys", "X");
+  check(r2.ok && d.activeElement.id === "f", "ボタンを指したときにフォーカス中の入力欄へ打ち込まない: " + JSON.stringify(r2));
+}
+{
+  // focus：目印が入力欄でない（Salesforce のヘッダーの「検索...」ボタン）ときは、
+  // フォーカスのある入力欄からフォーカスを奪わない（Enter が検索窓に届かなくなる）
+  const on = runAct('<button id="b" aria-label="検索...">検索...</button><input id="f" value="PM1">', ["#f"], "focus", "");
+  const d = on.w.document;
+  const fn = on.w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  const r = fn(["#b"], "focus", "");
+  check(r.ok && d.activeElement.id === "f", "ボタンを指した focus で入力欄のフォーカスが外れた: " + JSON.stringify(r));
+}
+{
+  // Salesforce の項目は部品の中（shadow DOM）にある。pierce/ と、普通の CSS で見つからないときは
+  // 部品の中まで探す。部品の境目をまたぐ「A B」も、A の中（部品の中を含む）から B を探す
+  const dom = new JSDOM('<body><div id="host"></div><div id="other"></div></body>', { runScripts: "outside-only" });
+  const w = dom.window, d = w.document;
+  const sr = d.getElementById("host").attachShadow({ mode: "open" });
+  sr.innerHTML = '<records-record-layout-item field-label="得意先発注番号"><div id="inner"></div></records-record-layout-item>';
+  const sr2 = sr.getElementById("inner").attachShadow({ mode: "open" });
+  sr2.innerHTML = '<span class="test-id__field-value">PO-123</span>';
+  const sr3 = d.getElementById("other").attachShadow({ mode: "open" });
+  sr3.innerHTML = '<records-record-layout-item field-label="別"><span class="test-id__field-value">NG</span></records-record-layout-item>';
+  const fn = w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  let r = fn(["pierce/records-record-layout-item[field-label=得意先発注番号] .test-id__field-value"], "text", "");
+  check(r.ok && r.text === "PO-123", "pierce/ で部品の中の項目を読めない: " + JSON.stringify(r));
+  r = fn(["records-record-layout-item[field-label=得意先発注番号] .test-id__field-value"], "text", "");
+  check(r.ok && r.text === "PO-123", "普通の CSS で部品の中まで探さない: " + JSON.stringify(r));
+  r = fn(["records-record-layout-item[field-label=無い] .test-id__field-value"], "text", "");
+  check(!r.ok, "無い項目なのに読めた: " + JSON.stringify(r));
+}
+{
+  // aria/名前・text/文字も部品の中まで探す。前に開いた画面の隠れた同名の要素には当たらない
+  const dom = new JSDOM('<body><a id="old" href="#" style="display:none">資料</a><div id="host"></div></body>',
+                        { runScripts: "outside-only" });
+  const w = dom.window, d = w.document;
+  // jsdom は配置を計算しないので、見えているかは getClientRects で決める
+  w.Element.prototype.getClientRects = function () {
+    return this.style && this.style.display === "none" ? [] : [{ width: 1, height: 1 }];
+  };
+  const sr = d.getElementById("host").attachShadow({ mode: "open" });
+  sr.innerHTML = '<ul role="tablist"><li><a id="tab" role="tab" href="#">資料</a></li></ul>';
+  let hit = [];
+  sr.getElementById("tab").addEventListener("click", (e) => { hit.push("tab"); e.preventDefault(); });
+  d.getElementById("old").addEventListener("click", (e) => { hit.push("old"); e.preventDefault(); });
+  const fn = w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  let r = fn(["aria/資料"], "click", "");
+  check(r.ok && hit.join() === "tab", "aria/ で部品の中のタブを押せない: " + JSON.stringify(r) + " " + hit.join());
+  hit = [];
+  r = fn(["text/資料"], "click", "");
+  check(r.ok && hit.join() === "tab", "text/ で部品の中のタブを押せない: " + JSON.stringify(r) + " " + hit.join());
+}
+{
+  // 埋め込み画面のアドレスを探す：同じサイトの埋め込み画面の中・部品の中も探し、見えているものを優先する。
+  // Salesforce の「資料」タブの Box は、Salesforce の埋め込み画面の中にさらに埋め込まれている
+  const dom = new JSDOM('<body><iframe id="hid" src="https://app.box.com/old" style="display:none"></iframe>' +
+                        '<iframe id="vf"></iframe><div id="host"></div></body>', { runScripts: "outside-only" });
+  const w = dom.window, d = w.document;
+  w.Element.prototype.getClientRects = function () {
+    return this.style && this.style.display === "none" ? [] : [{ width: 1, height: 1 }];
+  };
+  const vw = d.getElementById("vf").contentWindow;
+  vw.Element.prototype.getClientRects = w.Element.prototype.getClientRects;
+  d.getElementById("vf").contentDocument.body.innerHTML = '<iframe id="nested" src="https://app.box.com/embed/s/abc"></iframe>';
+  const sr = d.getElementById("host").attachShadow({ mode: "open" });
+  sr.innerHTML = '<iframe id="inner" src="https://example.org/x"></iframe>';
+  const find = w.eval("(function () { return function () { " + P.FRAME_FIND_JS + " }; })()");
+  let r = find("box.com");
+  check(r.ok && r.url === "https://app.box.com/embed/s/abc", "入れ子の Box のアドレスを返さない: " + JSON.stringify(r));
+  check(r.n === 4 && r.hosts === "app.box.com example.org", "数かサイト名の一覧が違う: " + JSON.stringify(r));
+  r = find("none.example");
+  check(!r.ok && r.url === undefined && r.n === 4, "無いサイト名なのにアドレスを返した: " + JSON.stringify(r));
+  // 中身を読めない埋め込み画面（src は Salesforce で、中で Box へ移る）は、ブラウザーの管理情報
+  // （CDP の Target.getTargets の応答）から Box の画面のアドレスを取る
+  const cdp = { value: { targetInfos: [
+    { type: "page", url: "https://edi.example.com/lightning/r/x" },
+    { type: "iframe", url: "https://edi.example.com/lightning/cmp/x" },
+    { type: "iframe", url: "https://app.box.com/embed/s/zzz" }] } };
+  r = find("box.com", cdp);
+  check(r.ok && r.url === "https://app.box.com/embed/s/zzz", "管理情報から Box のアドレスを取らない: " + JSON.stringify(r));
+  r = find("none.example", cdp);
+  check(!r.ok && r.hosts.indexOf(" / iframe: edi.example.com app.box.com") >= 0, "管理情報のサイト名が理由に出ない: " + r.hosts);
+  // Box の画面が複数（前に開いたレコードのタブなど）あるときは、今のレコードの ID を含むものだけを選ぶ。
+  // 決められなければ失敗にする（別の商談のフォルダ名を取らないため）
+  const two = { value: { targetInfos: [
+    { type: "iframe", url: "https://app.box.com/embed/s/old?rid=a0H000000000002AAA" },
+    { type: "iframe", url: "https://app.box.com/embed/s/new?rid=a0H000000000001AAA" }] } };
+  r = find("box.com", two);
+  check(!r.ok && r.hosts.indexOf("2 個") >= 0, "Box の画面が 2 つあるのに 1 つに決めた: " + JSON.stringify(r));
+  const dom2 = new JSDOM("<body></body>", { runScripts: "outside-only",
+    url: "https://edi.example.com/lightning/r/BOrderManagement__c/a0H000000000001AAA/view" });
+  const find2 = dom2.window.eval("(function () { return function () { " + P.FRAME_FIND_JS + " }; })()");
+  r = find2("box.com", two);
+  check(r.ok && r.url.indexOf("/new?") >= 0, "今のレコードの ID を含む Box の画面を選ばない: " + JSON.stringify(r));
+  // 直前に控えた画面（前の件の Box）を除き、この件で新しく開いた画面だけを選ぶ
+  const twoId = { value: { targetInfos: [
+    { type: "iframe", targetId: "OLD", url: "https://app.box.com/embed/s/old" },
+    { type: "iframe", targetId: "NEW", url: "https://app.box.com/embed/s/new" }] } };
+  const before = { value: { targetInfos: [{ type: "iframe", targetId: "OLD", url: "https://app.box.com/embed/s/old" }] } };
+  r = find2("box.com", twoId, before);
+  check(r.ok && r.url === "https://app.box.com/embed/s/new", "前の件の Box の画面を除かない: " + JSON.stringify(r));
+  r = find2("box.com", before, before);
+  check(!r.ok, "新しい Box の画面がまだ無いのに、前の件の画面を選んだ: " + JSON.stringify(r));
+}
+{
+  // 読み取り（text）は見えている要素だけ。Salesforce は前に開いたレコードを隠して残すので、
+  // 部品の中にある項目でも、外側が隠れていれば読まない（前の件の値を取らないため）
+  const dom = new JSDOM('<body><div id="old" style="display:none"><div id="h1"></div></div><div id="h2"></div></body>',
+                        { runScripts: "outside-only" });
+  const w = dom.window, d = w.document;
+  const mk = (id, v) => {
+    const sr = d.getElementById(id).attachShadow({ mode: "open" });
+    sr.innerHTML = '<records-record-layout-item field-label="得意先発注番号"><span class="test-id__field-value">' + v + '</span></records-record-layout-item>';
+  };
+  mk("h1", "OLD-1");
+  const fn = w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  const sel = "records-record-layout-item[field-label=得意先発注番号] .test-id__field-value";
+  let r = fn([sel], "text", "");
+  check(!r.ok, "隠れた前の件の値を読んだ: " + JSON.stringify(r));
+  mk("h2", "NEW-2");
+  r = fn([sel], "text", "");
+  check(r.ok && r.text === "NEW-2", "見えている今の件の値を読まない: " + JSON.stringify(r));
+}
+{
+  // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ
+  const dom = new JSDOM('<body>' +
+    '<h2>商談</h2><table><tr><td><a id="s" href="#">商談A</a></td><td>PM-1</td></tr></table>' +
+    '<h2>受発注管理</h2><table><tr><td><a id="o2" href="#">受発注B</a></td><td>PM-2</td></tr>' +
+    '<tr><td><a id="o1" href="#">受発注A</a></td><td>PM-1</td></tr></table>' +
+    '<h2>見積</h2><table><tr><td><a id="q" href="#">見積A</a></td><td>PM-1</td></tr></table></body>',
+    { runScripts: "outside-only" });
+  const w = dom.window, d = w.document;
+  let hit = [];
+  for (const a of d.querySelectorAll("a")) {
+    a.addEventListener("click", (e) => { hit.push(e.currentTarget.id); e.preventDefault(); });
+  }
+  const fn = w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  let r = fn(["row/PM-1@@受発注管理"], "click", "");
+  check(r.ok && hit.join() === "o1", "見出しで絞った行を押さなかった: " + JSON.stringify(r) + " " + hit.join());
+  hit = [];
+  r = fn(["row/PM-1"], "click", "");
+  check(r.ok && hit.join() === "s", "見出しなしは最初の行のはず: " + hit.join());
+  hit = [];
+  r = fn(["row/PM-1@@請求"], "click", "");
+  check(!r.ok && hit.length === 0, "無い見出しなのに押した: " + JSON.stringify(r));
+}
+{
   // 入力のあとフォーカスを外す
   const body = '<input id="f"><input id="g">';
   const on = runAct(body, ["#f"], "fill", "abc");
@@ -358,8 +526,37 @@ check(out.robin.indexOf("SET StepWait TO 60") >= 0, "StepWait が入っていな
   check(JSON.stringify(rx.columns) === JSON.stringify(["番号", "発注"]), "変換結果の列が違う: " + JSON.stringify(rx.columns));
 }
 
+// Enter キー（press）と、別のサイトの埋め込み画面（録画の target が埋め込み画面の URL）
+{
+  const r = { title: "検索して埋め込み画面を読む", steps: [
+    { type: "navigate", url: "https://example.my.salesforce.com/lightning/page/home" },
+    { type: "change", value: "PM0000000001", target: "main", selectors: [["aria/検索...[role=\"searchbox\"]"], ["#input-251"]] },
+    { type: "keyDown", target: "main", key: "Enter" },
+    { type: "keyUp", target: "main", key: "Enter" },
+    { type: "keyDown", target: "main", key: "Enter" },
+    { type: "keyDown", target: "main", key: "Control" },
+    { type: "click", target: "https://box.example.com/embed/folder/1", frame: [0],
+      selectors: [["[data-testid=item-list-breadcrumb-list] h1"]] },
+    { type: "keyDown", target: "main", key: "Meta" }, { type: "keyDown", target: "main", key: "Shift" },
+    { type: "keyDown", target: "main", key: "s" },
+  ] };
+  const us = P.usableSteps(r);
+  check(us.map((x) => x.type).join(",") === "navigate,change,press,click", "Enter が 1 つの手順にならない: " + us.map((x) => x.type).join(","));
+  check(JSON.stringify(us[2].selectors) === JSON.stringify(us[1].selectors), "Enter に直前の入力の目印が付かない");
+  check(us[3].crossFrame === true && !us[1].crossFrame, "埋め込み画面の手順に crossFrame が付かない");
+  check(JSON.stringify(P.keyShotAfter(r)) === "[3]", "Enter を数えると Win+Shift+S の位置がずれる: " + JSON.stringify(P.keyShotAfter(r)));
+  const as = us.map(() => ({ sec: "loop" }));
+  const b = P.buildBatch(us, as, r.title, {});
+  check(b.loop[2].type === "press" && b.loop[2].key === "Enter", "バッチ定義に Enter が入らない");
+  check(JSON.stringify(b.loop[3].frame) === "[0]" && b.loop[3].crossFrame === true, "バッチ定義にフレームが入らない");
+  const out = P.buildRobin(b, { detailsPath: "C:\\temp\\d.csv", idCol: "番号", outDir: "C:\\temp", browser: "edge",
+    today: { y: 2026, m: 9, d: 1 } });
+  check(out.robin.indexOf("SET ActionsUrl TO") >= 0 && out.robin.indexOf("\\\\uE007") >= 0, "Enter を送る命令が入らない");
+  check(out.robin.indexOf("# 埋め込み画面（別のサイト）の中へ切り替える frame=[0]") >= 0, "埋め込み画面へ切り替えない");
+}
+
 if (errors.length) {
   console.log("NG  録画の下ごしらえ\n  " + errors.join("\n  "));
   process.exit(1);
 }
-console.log("OK  録画の下ごしらえ: 押せる要素の優先 / フォーカス外し / Win+Shift+S / 列の自動割り当て / バッチ定義の埋め込み / Robin の読み解き / Excel の明細 / リンク先を保存 / 合図の出ない入力欄 / 画面が落ち着くまで待つ / フレームと見えない要素 / 隠れたメニュー");
+console.log("OK  録画の下ごしらえ: 押せる要素の優先 / フォーカス外し / Win+Shift+S / 列の自動割り当て / バッチ定義の埋め込み / Robin の読み解き / Excel の明細 / リンク先を保存 / 合図の出ない入力欄 / 画面が落ち着くまで待つ / フレームと見えない要素 / 隠れたメニュー / Enter キーと埋め込み画面");
