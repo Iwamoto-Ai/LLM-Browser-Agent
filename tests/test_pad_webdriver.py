@@ -2027,8 +2027,9 @@ def test_press_key_and_cross_site_frame(tmp_path):
     k = next(i for i, ln in enumerate(lines) if ln.startswith("SET KeyBody TO"))
     assert '"value": "\\\\uE007"' in lines[k]                   # Robin では \\ が 1 文字の \ になる
     assert lines[k + 1].startswith("Web.InvokeWebService.InvokeWebService Url: ActionsUrl Method: Web.Method.Post")
-    # 先に入力欄を押して、入力の場所を決めてから送る
-    assert lines[lines.index("# Enter キーを押す（キーボードの操作として送る）") + 2].startswith("SET ActBody")
+    # 先に入力欄へフォーカスを合わせてから送る（click() ではフォーカスが移らず、キーが届かない）
+    pb = lines[lines.index("# Enter キーを押す（キーボードの操作として送る）") + 2]
+    assert pb.startswith("SET ActBody") and '"args": [["aria/検索..."], "focus", ""]' in pb
     # 埋め込み画面の中へ切り替え（遅れて出るので待つ）→ 読み取り → 元の画面へ戻る
     fi = lines.index("# 埋め込み画面（別のサイト）の中へ切り替える frame=[0]")
     assert lines[fi + 3] == "LOOP WHILE FrameOk = False AND FrameWaited < StepWait"

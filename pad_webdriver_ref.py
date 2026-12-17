@@ -380,7 +380,7 @@ if (action === `exists`) {
   }
   return { ok: txt.indexOf(value) >= 0, used: null };
 }
-var passes = (action === `click` || action === `fill`) ? 2 : 1;
+var passes = (action === `click` || action === `fill` || action === `focus`) ? 2 : 1;
 for (var n = 0; n < cands.length * passes; n++) {
   var i = n < cands.length ? n : n - cands.length;
   LOOSE = n >= cands.length;
@@ -390,6 +390,14 @@ for (var n = 0; n < cands.length * passes; n++) {
     try { el.scrollIntoView({ block: `center` }); } catch (e) {}
     window.__padClickAt = Date.now();
     el.click();
+  } else if (action === `focus`) {
+    try { el.scrollIntoView({ block: `center` }); } catch (e) {}
+    var gotK = false;
+    var onK = function () { gotK = true; };
+    el.addEventListener(`focus`, onK);
+    el.focus();
+    if (!gotK) { try { el.dispatchEvent(new FocusEvent(`focus`)); } catch (e) {} }
+    el.removeEventListener(`focus`, onK);
   } else if (action === `fill`) {
     var gotF = false, gotB = false;
     var onF = function () { gotF = true; };
@@ -2163,13 +2171,16 @@ PRESS_KEYS = {"Enter": "\\\\uE007", "Tab": "\\\\uE004", "Escape": "\\\\uE00C"}
 
 
 def _robin_press(st: dict, indent: str, step_no: int, cols: list) -> list:
-    """キーを押す。目印があれば先にその要素を押して入力の場所を決めてから送る。"""
+    """キーを押す。目印があれば先にその要素へフォーカスを合わせてから送る。
+
+    キー操作はフォーカスのある要素に届く。入力のあとフォーカスを外す設定や、
+    JavaScript の click() ではフォーカスが移らないため、明示的に focus() する。"""
     key = str(st.get("key", "Enter"))
     code = PRESS_KEYS.get(key, PRESS_KEYS["Enter"])
     cands = _candidates(st)
     out = [f"{indent}# {key} キーを押す（キーボードの操作として送る）"]
     if cands:
-        out += _robin_act(cands, "click", "", indent, f"press {cands[0]}", step_no, cols)
+        out += _robin_act(cands, "focus", "", indent, f"press {cands[0]}", step_no, cols)
         out += [f"{indent}IF RowError = {_robin_str('')} THEN"]
         body_ind = indent + "    "
     else:
@@ -2736,7 +2747,7 @@ def parse_robin(text: str):
                 continue
             cands, act, val = a[0], a[1], a[2]
             if pend == "press":
-                if act == "click":
+                if act in ("focus", "click"):
                     extra["selectors"] = sels(cands)
                 continue
             if pend == "scrollFind":

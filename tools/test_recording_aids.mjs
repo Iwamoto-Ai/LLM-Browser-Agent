@@ -235,6 +235,15 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   check(!r.ok && hit.length === 0, "row/ の値が空なのに行を拾った: " + JSON.stringify(r));
 }
 {
+  // press の前の focus：入力のあとフォーカスを外しても、キーを送る前に入力欄へ戻す
+  const on = runAct('<input id="f"><button id="b">x</button>', ["#f"], "fill", "PM1");
+  check(on.w.document.activeElement.id !== "f", "入力のあとフォーカスが残っている（前提）");
+  const fn = on.w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  const r = fn(["#f"], "focus", "");
+  check(r.ok && on.w.document.activeElement.id === "f", "focus で入力欄にフォーカスが戻らない: " + JSON.stringify(r));
+  check(on.w.document.getElementById("f").value === "PM1", "focus で入力値が変わった");
+}
+{
   // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ
   const dom = new JSDOM('<body>' +
     '<h2>商談</h2><table><tr><td><a id="s" href="#">商談A</a></td><td>PM-1</td></tr></table>' +
