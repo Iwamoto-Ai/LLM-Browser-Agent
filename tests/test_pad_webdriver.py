@@ -2037,27 +2037,28 @@ def test_press_key_and_cross_site_frame(tmp_path):
     assert pb.startswith("SET ActBody") and '"args": [["aria/検索..."], "focus", ""]' in pb
     # 埋め込み画面の中へ切り替え（遅れて出るので待つ）→ 読み取り → 元の画面へ戻る
     fi = lines.index("# 埋め込み画面（別のサイト）の中へ切り替える frame=[0] host=app.box.com")
-    assert lines[fi + 4] == "LOOP WHILE FrameOk = False AND FrameWaited < StepWait"
-    # src に無ければ 1 つずつ入って今のアドレスを確かめ、だめなら理由を添えて失敗にする
-    assert any(ln.startswith("SET HrefBody TO") and "location.href.indexOf(arguments[0])" in ln for ln in lines)
-    ng = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET RowError TO $'''埋め込み画面（app.box.com）"))
-    assert "%FrameHosts%" in lines[ng] and lines[ng + 2] == "IF RowError <> $'''''' THEN"
-    # 入った埋め込み画面の中にさらに埋め込まれた Box も探す
-    nest = lines.index("# この中にさらに埋め込まれていることがある（Salesforce の画面の中の Box など）")
-    assert lines[nest + 1] == "IF FrameOk = False THEN" and lines[nest + 2].startswith("SET FindBody TO")
-    assert any(ln == "SET FrameHosts TO $'''%FrameHosts% ／ その中: %FrameHosts2%'''" for ln in lines)
-    # サイト名で iframe を探し、見つけた要素へ切り替える（番号だと前に開いた画面の iframe に入ることがある）
+    assert lines[fi + 6] == "LOOP WHILE FrameOk = False AND FrameWaited < StepWait"
+    # WebDriver では中へ切り替えられない（Salesforce の画面の中の Box）ので、アドレスを取り出して開き直す
     fb = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET FindBody TO"))
-    assert lines[fb] == "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"app.box.com\", -1]}'''"
+    assert lines[fb] == "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"app.box.com\"]}'''"
+    assert "SET FrameSrc TO FindObj['value']['url']" in lines
+    go = lines.index("SET FrameGo TO $'''{\"url\": \"%FrameSrc%\"}'''")
+    assert lines[go + 1].startswith("Web.InvokeWebService.InvokeWebService Url: GoUrl")
     js = "".join(ln.split("$'''", 1)[1][:-3].replace("%FrameFindJs%", "", 1)
                  for ln in lines if ln.startswith("SET FrameFindJs TO"))
     assert js == pad.FRAME_FIND_JS and all(len(ln) < 140 for ln in lines if ln.startswith("SET FrameFindJs"))
-    assert "SET FrameFi TO FindObj['value']['fi']" in lines and "SET FrameBody TO $'''{\"id\": %FrameFi%}'''" in lines
-    assert not any(ln.startswith("SET FrameBody TO") and '"id": 0' in ln for ln in lines[fi:fi + 25])
+    # 開けなければ理由を添えて失敗にする。アドレス（ログイン用の文字が入る）はログに書かない
+    ng = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET RowError TO $'''埋め込み画面（app.box.com）"))
+    assert "%FrameHosts%" in lines[ng] and lines[ng + 2] == "IF RowError <> $'''''' THEN"
+    assert not any("%FrameSrc%" in ln for ln in lines if "LogFile" in ln or "ResultFile" in ln)
     cap = next(i for i, ln in enumerate(lines) if ln.startswith("# 画面に出た値を読み取って、結果 CSV の「商談名」"))
     back = [i for i, ln in enumerate(lines) if ln == "# 埋め込み画面から元の画面へ戻る"]
     assert fi < cap < back[1] < next(i for i, ln in enumerate(lines) if ln.endswith("click aria/概要"))
     assert back[0] < fi                                         # 1 件ごとに、いちばん外の画面から始める
+    # 開き直した画面からは、ブラウザーの「戻る」で元の画面へ戻る
+    assert lines[back[1] + 3].startswith("Web.InvokeWebService.InvokeWebService Url: BackUrl")
+    lv = lines.index("# 前の件が app.box.com の画面で止まっていたら、ブラウザーの「戻る」で元の画面へ戻る")
+    assert back[0] < lv < fi
     # 中では JavaScript にフレームを渡さない（切り替えた画面がいちばん外になる）
     body = next(ln for ln in lines[cap:back[1]] if ln.startswith("SET ActBody"))
     assert '"args": [["[data-testid=item-list-breadcrumb-list] h1"], "text", ""]' in body

@@ -2334,35 +2334,58 @@ def _xframe_of(st: dict):
     return None
 
 
-def _robin_frame_top(indent: str) -> list:
-    """埋め込み画面から、いちばん外の画面へ戻る。"""
+def _robin_frame_top(indent: str, host: str = "") -> list:
+    """埋め込み画面から、いちばん外の画面へ戻る。
+
+    サイト名で開き直した画面（host あり）は、ブラウザーの「戻る」で元の画面へ戻る。"""
+    if host:
+        return [f"{indent}# 埋め込み画面から元の画面へ戻る",
+                f"{indent}# （{host} の画面を開き直していたので、ブラウザーの「戻る」で戻る）",
+                f"{indent}SET BackBody TO $'''{{}}'''",
+                _web("BackUrl", "Post", "BackBody", "BackResp", "BackStatus", indent)]
     return [f"{indent}# 埋め込み画面から元の画面へ戻る",
             f"{indent}SET FrameBody TO $'''{{\"id\": null}}'''",
             _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", indent)]
 
 
-# 埋め込み画面（iframe）を、読み込んだ先のサイト名（src に含まれる文字）で探す。
-# 部品の中（shadow DOM）も探し、見えているものを優先する。Robin のリテラルと JSON の
-# 文字列に入れるので、引用符とバックスラッシュは使わない。
+def _robin_leave_host_page(host: str, indent: str) -> list:
+    """前の件が、開き直した埋め込み画面（host）の中で止まっていたら、元の画面へ戻る。"""
+    i2, i3 = indent + "    ", indent + "        "
+    return [f"{indent}# 前の件が {host} の画面で止まっていたら、ブラウザーの「戻る」で元の画面へ戻る",
+            f"{indent}SET HrefBody TO $'''{{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", "
+            f"\"args\": [\"{host}\"]}}'''",
+            _web("ExecUrl", "Post", "HrefBody", "HrefResp", "HrefStatus", indent),
+            f"{indent}IF HrefStatus = 200 THEN",
+            f"{i2}Variables.ConvertJsonToCustomObject Json: HrefResp CustomObject=> HrefObj",
+            f"{i2}IF HrefObj['value'] = True THEN",
+            f"{i3}SET BackBody TO $'''{{}}'''",
+            _web("BackUrl", "Post", "BackBody", "BackResp", "BackStatus", i3),
+            f"{i2}END",
+            f"{indent}END"]
+
+
+# 埋め込み画面（iframe）のうち、読み込んだ先のアドレスにサイト名を含むものを探して、そのアドレスを返す。
+# 部品の中（shadow DOM）と、同じサイトの埋め込み画面の中も探し、見えているものを優先する。
+# Salesforce の「資料」タブの Box は、Salesforce の埋め込み画面の中にさらに埋め込まれていて、
+# WebDriver では中へ切り替えられない（応答 404）。そこで Box のアドレスを取り出して、その画面を開き直す。
+# Robin のリテラルと JSON の文字列に入れるので、引用符とバックスラッシュは使わない。
 FRAME_FIND_JS = (
-    "var h = arguments[0], idx = arguments[1], all = [], vis = [], hid = []; "
+    "var h = arguments[0], vis = [], hid = []; "
     "function walk(r) { var fs = r.querySelectorAll(`iframe, frame`); "
-    "for (var i = 0; i < fs.length; i++) { all.push(fs[i]); } "
+    "for (var i = 0; i < fs.length; i++) { var f = fs[i]; "
+    "if (f.getClientRects().length > 0) { vis.push(f); } else { hid.push(f); } "
+    "var d = null; try { d = f.contentDocument; } catch (e) { d = null; } "
+    "if (d && d.documentElement) { walk(d); } } "
     "var es = r.querySelectorAll(`*`); "
     "for (var j = 0; j < es.length; j++) { if (es[j].shadowRoot) { walk(es[j].shadowRoot); } } } "
     "walk(document); "
-    "for (var k = 0; k < all.length; k++) { var f = all[k]; "
-    "if (f.getClientRects().length > 0) { vis.push(f); } else { hid.push(f); } } "
     "var list = vis.concat(hid), hs = []; "
     "for (var q = 0; q < list.length; q++) { var hn = ``; "
     "try { hn = new URL(list[q].src, location.href).hostname; } catch (e) { hn = ``; } "
     "if (hn && hs.indexOf(hn) < 0) { hs.push(hn); } } "
-    "var res = { ok: false, n: list.length, fi: -1, hosts: hs.join(` `) }; "
-    "function pick(f) { for (var w = 0; w < window.length; w++) { "
-    "if (window[w] === f.contentWindow) { res.fi = w; res.ok = true; return res; } } return res; } "
-    "if (idx >= 0) { return idx < list.length ? pick(list[idx]) : res; } "
-    "for (var p = 0; p < list.length; p++) { "
-    "if (String(list[p].src || ``).indexOf(h) >= 0) { pick(list[p]); if (res.ok) { return res; } } } "
+    "var res = { ok: false, n: list.length, hosts: hs.join(` `) }; "
+    "for (var p = 0; p < list.length; p++) { var u = String(list[p].src || ``); "
+    "if (u.indexOf(`http`) === 0 && u.indexOf(h) >= 0) { res.ok = true; res.url = u; return res; } } "
     "return res;")
 
 
@@ -2406,91 +2429,42 @@ def _robin_frame_in(path: list, indent: str, host: str = "") -> list:
 
 
 def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
-    """サイト名で埋め込み画面を探して中へ切り替える（最大 StepWait 秒）。
+    """サイト名で埋め込み画面を探し、そのアドレスで開き直す（最大 StepWait 秒）。
 
-    1. iframe の src にサイト名を含むものがあれば、それに切り替える。
-    2. 無ければ（src が Salesforce の URL で、そこから Box へ移る作りなど）、
-       見えている iframe から順に中へ入り、今のアドレスにサイト名を含むかを確かめる。
-    切り替えられなければ、その画面にある埋め込み画面のサイト名を添えて失敗にする。"""
-    ii = [indent + "    " * k for k in range(12)]
-    el_body = "SET FrameBody TO $'''{\"id\": %FrameFi%}'''"
-    top_body = "SET FrameBody TO $'''{\"id\": null}'''"
+    Salesforce の部品の中や、Salesforce の埋め込み画面の中にある iframe へは、WebDriver で
+    切り替えられない（応答 404）。そこで、埋め込み画面のアドレス（src）を JavaScript で取り出し、
+    同じタブでその画面を開く。読み取りが終わったら、ブラウザーの「戻る」で元の画面へ戻る。
+    アドレスはログに書かない（Box のアドレスにはログイン用の文字が入っていることがある）。"""
+    i2, i3, i4 = indent + "    ", indent + "        ", indent + "            "
     return [
         f"{indent}# 埋め込み画面（別のサイト）の中へ切り替える frame={json.dumps(path)} host={host}",
+        f"{indent}# （{host} の埋め込み画面のアドレスを取り出して、その画面を開き直す）",
         f"{indent}SET FrameOk TO False",
         f"{indent}SET FrameWaited TO 0",
         f"{indent}SET FrameHosts TO $''''''",
+        f"{indent}SET FrameStatus TO 0",
         f"{indent}LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
-        f"{ii[1]}{top_body}",
-        _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[1]),
-        f"{ii[1]}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\", -1]}}'''",
-        _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[1]),
-        f"{ii[1]}IF FindStatus = 200 THEN",
-        f"{ii[2]}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
-        f"{ii[2]}SET FrameHosts TO FindObj['value']['hosts']",
-        f"{ii[2]}SET FrameCnt TO FindObj['value']['n']",
-        f"{ii[2]}IF FindObj['value']['ok'] = True THEN",
-        f"{ii[3]}SET FrameFi TO FindObj['value']['fi']",
-        f"{ii[3]}{el_body}",
-        _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[3]),
-        f"{ii[3]}IF FrameStatus = 200 THEN",
-        f"{ii[4]}SET FrameOk TO True",
-        f"{ii[3]}END",
-        f"{ii[2]}END",
-        f"{ii[2]}# src に無ければ、埋め込み画面に 1 つずつ入って今のアドレスを確かめる",
-        f"{ii[2]}SET FrameIdx TO 0",
-        f"{ii[2]}LOOP WHILE FrameOk = False AND FrameIdx < FrameCnt",
-        f"{ii[3]}{top_body}",
-        _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[3]),
-        f"{ii[3]}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\", %FrameIdx%]}}'''",
-        _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[3]),
-        f"{ii[3]}IF FindStatus = 200 THEN",
-        f"{ii[4]}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
-        f"{ii[4]}IF FindObj['value']['ok'] = True THEN",
-        f"{ii[5]}SET FrameFi TO FindObj['value']['fi']",
-        f"{ii[5]}{el_body}",
-        _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[5]),
-        f"{ii[5]}IF FrameStatus = 200 THEN",
-        f"{ii[6]}SET HrefBody TO $'''{{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", "
-        f"\"args\": [\"{host}\"]}}'''",
-        _web("ExecUrl", "Post", "HrefBody", "HrefResp", "HrefStatus", ii[6]),
-        f"{ii[6]}IF HrefStatus = 200 THEN",
-        f"{ii[7]}Variables.ConvertJsonToCustomObject Json: HrefResp CustomObject=> HrefObj",
-        f"{ii[7]}IF HrefObj['value'] = True THEN",
-        f"{ii[8]}SET FrameOk TO True",
-        f"{ii[7]}END",
-        f"{ii[6]}END",
-        f"{ii[6]}# この中にさらに埋め込まれていることがある（Salesforce の画面の中の Box など）",
-        f"{ii[6]}IF FrameOk = False THEN",
-        f"{ii[7]}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\", -1]}}'''",
-        _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[7]),
-        f"{ii[7]}IF FindStatus = 200 THEN",
-        f"{ii[8]}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
-        f"{ii[8]}SET FrameHosts2 TO FindObj['value']['hosts']",
-        f"{ii[8]}SET FrameHosts TO $'''%FrameHosts% ／ その中: %FrameHosts2%'''",
-        f"{ii[8]}IF FindObj['value']['ok'] = True THEN",
-        f"{ii[9]}SET FrameFi TO FindObj['value']['fi']",
-        f"{ii[9]}{el_body}",
-        _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[9]),
-        f"{ii[9]}IF FrameStatus = 200 THEN",
-        f"{ii[10]}SET FrameOk TO True",
-        f"{ii[9]}END",
-        f"{ii[8]}END",
-        f"{ii[7]}END",
-        f"{ii[6]}END",
-        f"{ii[5]}END",
-        f"{ii[4]}END",
-        f"{ii[3]}END",
-        f"{ii[3]}SET FrameIdx TO FrameIdx + 1",
-        f"{ii[2]}END",
-        f"{ii[1]}END",
-        f"{ii[1]}IF FrameOk = False THEN",
-        f"{ii[2]}WAIT 1",
-        f"{ii[2]}SET FrameWaited TO FrameWaited + 1",
-        f"{ii[1]}END",
+        f"{i2}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\"]}}'''",
+        _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", i2),
+        f"{i2}IF FindStatus = 200 THEN",
+        f"{i3}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+        f"{i3}SET FrameHosts TO FindObj['value']['hosts']",
+        f"{i3}IF FindObj['value']['ok'] = True THEN",
+        f"{i4}SET FrameSrc TO FindObj['value']['url']",
+        f"{i4}SET FrameGo TO $'''{{\"url\": \"%FrameSrc%\"}}'''",
+        _web("GoUrl", "Post", "FrameGo", "FrameResp", "FrameStatus", i4),
+        f"{i4}IF FrameStatus = 200 THEN",
+        f"{i4}    SET FrameOk TO True",
+        f"{i4}END",
+        f"{i3}END",
+        f"{i2}END",
+        f"{i2}IF FrameOk = False THEN",
+        f"{i3}WAIT 1",
+        f"{i3}SET FrameWaited TO FrameWaited + 1",
+        f"{i2}END",
         f"{indent}END",
         f"{indent}IF FrameOk = False THEN",
-        f"{ii[1]}SET RowError TO $'''埋め込み画面（{host}）に切り替えられませんでした"
+        f"{i2}SET RowError TO $'''埋め込み画面（{host}）を開けませんでした"
         "（この画面の埋め込み画面: %FrameHosts%／応答 %FindStatus% %FrameStatus%）'''",
         f"{indent}END",
     ]
@@ -3907,6 +3881,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
                and not any(s.get("type") == "screenshot" for s in loop_steps))
     # 別のサイトの埋め込み画面の中の操作・キーの操作があるか（要る命令の URL だけを用意する）
     uses_xframe = any(_xframe_of(s) for s in loop_steps)
+    xhosts = sorted({_frame_host(s) for s in loop_steps if _xframe_of(s) and _frame_host(s)})
     uses_press = any(s.get("type") == "press" or (s.get("type") == "change" and s.get("typeKeys"))
                      for s in loop_steps)
 
@@ -4427,6 +4402,9 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     if uses_xframe:
         A("# 埋め込み画面（別のサイト）の中へ切り替える命令")
         A("SET FrameUrl TO $'''%DriverUrl%/session/%SessionId%/frame'''")
+    if xhosts:
+        A("# ブラウザーの「戻る」（開き直した埋め込み画面から元の画面へ戻る）")
+        A("SET BackUrl TO $'''%DriverUrl%/session/%SessionId%/back'''")
     if uses_press:
         A("# キーの操作を本物のキー入力として送る命令")
         A("SET ActionsUrl TO $'''%DriverUrl%/session/%SessionId%/actions'''")
@@ -4792,6 +4770,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     if uses_xframe:
         # 前の件が埋め込み画面の中で失敗して次へ進んだときのために、いちばん外の画面から始める
         L.extend(_robin_frame_top(inner))
+        for _h in xhosts:
+            L.extend(_robin_leave_host_page(_h, inner))
     A("")
 
     m = 0
@@ -4803,7 +4783,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
             xk = (tuple(xf), _frame_host(st)) if xf is not None else None
             if xk != xf_cur:
                 if xf_cur is not None:
-                    L.extend(_robin_frame_top(inner))
+                    L.extend(_robin_frame_top(inner, xf_cur[1]))
                 if xf is not None:
                     L.extend(_robin_frame_in(xf, inner, _frame_host(st)))
                     if _frame_host(st):
@@ -4900,7 +4880,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
             A("")
             continue
     if xf_cur is not None:
-        L.extend(_robin_frame_top(inner))
+        L.extend(_robin_frame_top(inner, xf_cur[1]))
         A("")
     _GEN["frame"] = None
 

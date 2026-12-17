@@ -2509,32 +2509,52 @@ function xframeOf(st) {
   return null;
 }
 
-function robinFrameTop(indent) {
+function robinFrameTop(indent, host) {
+  if (host) {
+    return [indent + "# 埋め込み画面から元の画面へ戻る",
+            indent + "# （" + host + " の画面を開き直していたので、ブラウザーの「戻る」で戻る）",
+            indent + "SET BackBody TO $'''{}'''",
+            web("BackUrl", "Post", "BackBody", "BackResp", "BackStatus", indent)];
+  }
   return [indent + "# 埋め込み画面から元の画面へ戻る",
           indent + "SET FrameBody TO $'''{\"id\": null}'''",
           web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", indent)];
 }
 
-// 埋め込み画面（iframe）を、読み込んだ先のサイト名で探す（FRAME_FIND_JS と同じ）
+// 前の件が、開き直した埋め込み画面（host）の中で止まっていたら、元の画面へ戻る（_robin_leave_host_page と同じ）
+function robinLeaveHostPage(host, indent) {
+  var i2 = indent + "    ", i3 = indent + "        ";
+  return [indent + "# 前の件が " + host + " の画面で止まっていたら、ブラウザーの「戻る」で元の画面へ戻る",
+          indent + "SET HrefBody TO $'''{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", " +
+            "\"args\": [\"" + host + "\"]}'''",
+          web("ExecUrl", "Post", "HrefBody", "HrefResp", "HrefStatus", indent),
+          indent + "IF HrefStatus = 200 THEN",
+          i2 + "Variables.ConvertJsonToCustomObject Json: HrefResp CustomObject=> HrefObj",
+          i2 + "IF HrefObj['value'] = True THEN",
+          i3 + "SET BackBody TO $'''{}'''",
+          web("BackUrl", "Post", "BackBody", "BackResp", "BackStatus", i3),
+          i2 + "END",
+          indent + "END"];
+}
+
+// 埋め込み画面のうち、アドレスにサイト名を含むものを探してアドレスを返す（FRAME_FIND_JS と同じ）
 var FRAME_FIND_JS =
-  "var h = arguments[0], idx = arguments[1], all = [], vis = [], hid = []; " +
+  "var h = arguments[0], vis = [], hid = []; " +
   "function walk(r) { var fs = r.querySelectorAll(`iframe, frame`); " +
-  "for (var i = 0; i < fs.length; i++) { all.push(fs[i]); } " +
+  "for (var i = 0; i < fs.length; i++) { var f = fs[i]; " +
+  "if (f.getClientRects().length > 0) { vis.push(f); } else { hid.push(f); } " +
+  "var d = null; try { d = f.contentDocument; } catch (e) { d = null; } " +
+  "if (d && d.documentElement) { walk(d); } } " +
   "var es = r.querySelectorAll(`*`); " +
   "for (var j = 0; j < es.length; j++) { if (es[j].shadowRoot) { walk(es[j].shadowRoot); } } } " +
   "walk(document); " +
-  "for (var k = 0; k < all.length; k++) { var f = all[k]; " +
-  "if (f.getClientRects().length > 0) { vis.push(f); } else { hid.push(f); } } " +
   "var list = vis.concat(hid), hs = []; " +
   "for (var q = 0; q < list.length; q++) { var hn = ``; " +
   "try { hn = new URL(list[q].src, location.href).hostname; } catch (e) { hn = ``; } " +
   "if (hn && hs.indexOf(hn) < 0) { hs.push(hn); } } " +
-  "var res = { ok: false, n: list.length, fi: -1, hosts: hs.join(` `) }; " +
-  "function pick(f) { for (var w = 0; w < window.length; w++) { " +
-  "if (window[w] === f.contentWindow) { res.fi = w; res.ok = true; return res; } } return res; } " +
-  "if (idx >= 0) { return idx < list.length ? pick(list[idx]) : res; } " +
-  "for (var p = 0; p < list.length; p++) { " +
-  "if (String(list[p].src || ``).indexOf(h) >= 0) { pick(list[p]); if (res.ok) { return res; } } } " +
+  "var res = { ok: false, n: list.length, hosts: hs.join(` `) }; " +
+  "for (var p = 0; p < list.length; p++) { var u = String(list[p].src || ``); " +
+  "if (u.indexOf(`http`) === 0 && u.indexOf(h) >= 0) { res.ok = true; res.url = u; return res; } } " +
   "return res;";
 
 // 埋め込み画面のサイト名（_frame_host と同じ）
@@ -2571,88 +2591,38 @@ function robinFrameIn(path, indent, host) {
   return out;
 }
 
-// サイト名で埋め込み画面を探して中へ切り替える（_robin_frame_in_host と同じ）
+// サイト名で埋め込み画面を探し、そのアドレスで開き直す（_robin_frame_in_host と同じ）
 function robinFrameInHost(path, indent, host) {
-  var ii = [];
-  for (var k = 0; k < 12; k++) { ii.push(indent + new Array(k + 1).join("    ")); }
-  var elBody = "SET FrameBody TO $'''{\"id\": %FrameFi%}'''";
-  var topBody = "SET FrameBody TO $'''{\"id\": null}'''";
+  var i2 = indent + "    ", i3 = indent + "        ", i4 = indent + "            ";
   return [
     indent + "# 埋め込み画面（別のサイト）の中へ切り替える frame=" + JSON.stringify(path).split(",").join(", ") + " host=" + host,
+    indent + "# （" + host + " の埋め込み画面のアドレスを取り出して、その画面を開き直す）",
     indent + "SET FrameOk TO False",
     indent + "SET FrameWaited TO 0",
     indent + "SET FrameHosts TO $''''''",
+    indent + "SET FrameStatus TO 0",
     indent + "LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
-    ii[1] + topBody,
-    web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[1]),
-    ii[1] + "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"" + host + "\", -1]}'''",
-    web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[1]),
-    ii[1] + "IF FindStatus = 200 THEN",
-    ii[2] + "Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
-    ii[2] + "SET FrameHosts TO FindObj['value']['hosts']",
-    ii[2] + "SET FrameCnt TO FindObj['value']['n']",
-    ii[2] + "IF FindObj['value']['ok'] = True THEN",
-    ii[3] + "SET FrameFi TO FindObj['value']['fi']",
-    ii[3] + elBody,
-    web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[3]),
-    ii[3] + "IF FrameStatus = 200 THEN",
-    ii[4] + "SET FrameOk TO True",
-    ii[3] + "END",
-    ii[2] + "END",
-    ii[2] + "# src に無ければ、埋め込み画面に 1 つずつ入って今のアドレスを確かめる",
-    ii[2] + "SET FrameIdx TO 0",
-    ii[2] + "LOOP WHILE FrameOk = False AND FrameIdx < FrameCnt",
-    ii[3] + topBody,
-    web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[3]),
-    ii[3] + "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"" + host + "\", %FrameIdx%]}'''",
-    web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[3]),
-    ii[3] + "IF FindStatus = 200 THEN",
-    ii[4] + "Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
-    ii[4] + "IF FindObj['value']['ok'] = True THEN",
-    ii[5] + "SET FrameFi TO FindObj['value']['fi']",
-    ii[5] + elBody,
-    web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[5]),
-    ii[5] + "IF FrameStatus = 200 THEN",
-    ii[6] + "SET HrefBody TO $'''{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", " +
-      "\"args\": [\"" + host + "\"]}'''",
-    web("ExecUrl", "Post", "HrefBody", "HrefResp", "HrefStatus", ii[6]),
-    ii[6] + "IF HrefStatus = 200 THEN",
-    ii[7] + "Variables.ConvertJsonToCustomObject Json: HrefResp CustomObject=> HrefObj",
-    ii[7] + "IF HrefObj['value'] = True THEN",
-    ii[8] + "SET FrameOk TO True",
-    ii[7] + "END",
-    ii[6] + "END",
-    ii[6] + "# この中にさらに埋め込まれていることがある（Salesforce の画面の中の Box など）",
-    ii[6] + "IF FrameOk = False THEN",
-    ii[7] + "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"" + host + "\", -1]}'''",
-    web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[7]),
-    ii[7] + "IF FindStatus = 200 THEN",
-    ii[8] + "Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
-    ii[8] + "SET FrameHosts2 TO FindObj['value']['hosts']",
-    ii[8] + "SET FrameHosts TO $'''%FrameHosts% ／ その中: %FrameHosts2%'''",
-    ii[8] + "IF FindObj['value']['ok'] = True THEN",
-    ii[9] + "SET FrameFi TO FindObj['value']['fi']",
-    ii[9] + elBody,
-    web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[9]),
-    ii[9] + "IF FrameStatus = 200 THEN",
-    ii[10] + "SET FrameOk TO True",
-    ii[9] + "END",
-    ii[8] + "END",
-    ii[7] + "END",
-    ii[6] + "END",
-    ii[5] + "END",
-    ii[4] + "END",
-    ii[3] + "END",
-    ii[3] + "SET FrameIdx TO FrameIdx + 1",
-    ii[2] + "END",
-    ii[1] + "END",
-    ii[1] + "IF FrameOk = False THEN",
-    ii[2] + "WAIT 1",
-    ii[2] + "SET FrameWaited TO FrameWaited + 1",
-    ii[1] + "END",
+    i2 + "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"" + host + "\"]}'''",
+    web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", i2),
+    i2 + "IF FindStatus = 200 THEN",
+    i3 + "Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+    i3 + "SET FrameHosts TO FindObj['value']['hosts']",
+    i3 + "IF FindObj['value']['ok'] = True THEN",
+    i4 + "SET FrameSrc TO FindObj['value']['url']",
+    i4 + "SET FrameGo TO $'''{\"url\": \"%FrameSrc%\"}'''",
+    web("GoUrl", "Post", "FrameGo", "FrameResp", "FrameStatus", i4),
+    i4 + "IF FrameStatus = 200 THEN",
+    i4 + "    SET FrameOk TO True",
+    i4 + "END",
+    i3 + "END",
+    i2 + "END",
+    i2 + "IF FrameOk = False THEN",
+    i3 + "WAIT 1",
+    i3 + "SET FrameWaited TO FrameWaited + 1",
+    i2 + "END",
     indent + "END",
     indent + "IF FrameOk = False THEN",
-    ii[1] + "SET RowError TO $'''埋め込み画面（" + host + "）に切り替えられませんでした" +
+    i2 + "SET RowError TO $'''埋め込み画面（" + host + "）を開けませんでした" +
       "（この画面の埋め込み画面: %FrameHosts%／応答 %FindStatus% %FrameStatus%）'''",
     indent + "END"
   ];
@@ -4609,6 +4579,12 @@ function buildRobin(batch, opt) {
   // ダウンロードだけで画面を撮らないフローは、エビデンスの列に落ちてきたファイルの場所を入れる
   // 別のサイトの埋め込み画面の中の操作・キーの操作があるか（要る命令の URL だけを用意する）
   var usesXframe = loopSteps.some(function (st) { return !!xframeOf(st); });
+  var xhosts = [];
+  loopSteps.forEach(function (st) {
+    var hh = xframeOf(st) ? frameHost(st) : "";
+    if (hh && xhosts.indexOf(hh) < 0) { xhosts.push(hh); }
+  });
+  xhosts.sort();
   var usesPress = loopSteps.some(function (st) { return st.type === "press" || (st.type === "change" && st.typeKeys); });
   var dlOnly = loopSteps.some(function (st) { return st.type === "download"; }) &&
                !loopSteps.some(function (st) { return st.type === "screenshot"; });
@@ -5129,6 +5105,10 @@ function buildRobin(batch, opt) {
     A("# 埋め込み画面（別のサイト）の中へ切り替える命令");
     A("SET FrameUrl TO $'''%DriverUrl%/session/%SessionId%/frame'''");
   }
+  if (xhosts.length) {
+    A("# ブラウザーの「戻る」（開き直した埋め込み画面から元の画面へ戻る）");
+    A("SET BackUrl TO $'''%DriverUrl%/session/%SessionId%/back'''");
+  }
   if (usesPress) {
     A("# キーの操作を本物のキー入力として送る命令");
     A("SET ActionsUrl TO $'''%DriverUrl%/session/%SessionId%/actions'''");
@@ -5471,7 +5451,10 @@ function buildRobin(batch, opt) {
   A(inner + "File.WriteText File: RunMark TextToWrite: $'''実行中,%RowId%''' AppendNewLine: True " +
     "IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8");
   // 前の件が埋め込み画面の中で失敗して次へ進んだときのために、いちばん外の画面から始める
-  if (usesXframe) { L = L.concat(robinFrameTop(inner)); }
+  if (usesXframe) {
+    L = L.concat(robinFrameTop(inner));
+    xhosts.forEach(function (h) { L = L.concat(robinLeaveHostPage(h, inner)); });
+  }
   A("");
 
   var m = 0, xfCur = null;
@@ -5481,7 +5464,7 @@ function buildRobin(batch, opt) {
       var xf = xframeOf(lst);
       var xk = xf !== null ? [xf, frameHost(lst)] : null;
       if (JSON.stringify(xk) !== JSON.stringify(xfCur)) {
-        if (xfCur !== null) { L = L.concat(robinFrameTop(inner)); }
+        if (xfCur !== null) { L = L.concat(robinFrameTop(inner, xfCur[1])); }
         if (xf !== null) {
           L = L.concat(robinFrameIn(xf, inner, frameHost(lst)));
           if (frameHost(lst)) { L = L.concat(robinFail(inner, capVals)); }
@@ -5579,7 +5562,7 @@ function buildRobin(batch, opt) {
       continue;
     }
   }
-  if (xfCur !== null) { L = L.concat(robinFrameTop(inner)); A(""); }
+  if (xfCur !== null) { L = L.concat(robinFrameTop(inner, xfCur[1])); A(""); }
 
   GEN.frame = null;
   A(inner + "# ここまで来たら成功");
