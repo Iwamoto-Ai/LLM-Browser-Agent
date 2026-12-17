@@ -98,7 +98,7 @@ const PRESS_BATCH = path.join(os.tmpdir(), "parity_press_batch.json");
     { type: "press", key: "Tab" },
     { type: "capture", name: "発注番号", selectors: [["pierce/records-record-layout-item[field-label=得意先発注番号] .test-id__field-value"]] },
     { type: "click", selectors: [["aria/資料"]] },
-    { type: "capture", name: "商談名", selectors: [["[data-testid=item-list-breadcrumb-list] h1"]], frame: [0], crossFrame: true },
+    { type: "capture", name: "商談名", selectors: [["[data-testid=item-list-breadcrumb-list] h1"]], frame: [0], crossFrame: true, frameHost: "app.box.com" },
     { type: "click", selectors: [["aria/閉じる"]], frame: [0, 1], crossFrame: true },
     { type: "screenshot" },
   ].concat(b.loop.slice(0, 2));

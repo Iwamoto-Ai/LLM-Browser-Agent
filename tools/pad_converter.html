@@ -802,8 +802,9 @@ function robinStr(s) {
   return "$'''" + String(s).split("\\").join("\\\\").split("'").join("\\'") + "'''";
 }
 
-function robinJsChunks(js, width) {
+function robinJsChunks(js, width, name) {
   width = width || 100;
+  name = name || "JsAct";
   var chunks = [], i = 0;
   while (i < js.length) {
     var end = Math.min(i + width, js.length);
@@ -813,8 +814,8 @@ function robinJsChunks(js, width) {
   }
   var lines = [];
   for (var n = 0; n < chunks.length; n++) {
-    var head = n === 0 ? "" : "%JsAct%";
-    lines.push("SET JsAct TO $'''" + head + chunks[n] + "'''");
+    var head = n === 0 ? "" : "%" + name + "%";
+    lines.push("SET " + name + " TO $'''" + head + chunks[n] + "'''");
   }
   return lines;
 }
@@ -2514,14 +2515,51 @@ function robinFrameTop(indent) {
           web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", indent)];
 }
 
-function robinFrameIn(path, indent) {
-  var i2 = indent + "    ", i3 = indent + "        ";
-  var out = [indent + "# 埋め込み画面（別のサイト）の中へ切り替える frame=" + JSON.stringify(path).split(",").join(", "),
+// 埋め込み画面（iframe）を、読み込んだ先のサイト名で探す（FRAME_FIND_JS と同じ）
+var FRAME_FIND_JS =
+  "var h = arguments[0], all = []; " +
+  "function walk(r) { var fs = r.querySelectorAll(`iframe, frame`); " +
+  "for (var i = 0; i < fs.length; i++) { all.push(fs[i]); } " +
+  "var es = r.querySelectorAll(`*`); " +
+  "for (var j = 0; j < es.length; j++) { if (es[j].shadowRoot) { walk(es[j].shadowRoot); } } } " +
+  "walk(document); var hit = null; " +
+  "for (var k = 0; k < all.length; k++) { var f = all[k]; " +
+  "if (String(f.src || ``).indexOf(h) < 0) { continue; } " +
+  "if (f.getClientRects().length > 0) { return { ok: true, el: f }; } " +
+  "if (!hit) { hit = f; } } " +
+  "return hit ? { ok: true, el: hit } : { ok: false };";
+var W3C_ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
+
+// 埋め込み画面のサイト名（_frame_host と同じ）
+function frameHost(st) {
+  return String((st && st.frameHost) || "").split("").filter(function (ch) {
+    return /[A-Za-z0-9.\-]/.test(ch);
+  }).join("");
+}
+
+function robinFrameIn(path, indent, host) {
+  var i2 = indent + "    ", i3 = indent + "        ", i4 = i3 + "    ";
+  var out = [indent + "# 埋め込み画面（別のサイト）の中へ切り替える frame=" + JSON.stringify(path).split(",").join(", ") +
+               (host ? " host=" + host : ""),
              indent + "SET FrameOk TO False",
              indent + "SET FrameWaited TO 0",
              indent + "LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
              i2 + "SET FrameBody TO $'''{\"id\": null}'''",
              web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", i2)];
+  if (host) {
+    out.push(i2 + "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"" + host + "\"]}'''",
+             web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", i2),
+             i2 + "SET FrameStatus TO 0",
+             i2 + "IF FindStatus = 200 THEN",
+             i3 + "Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+             i3 + "IF FindObj['value']['ok'] = True THEN",
+             i4 + "SET FrameElId TO FindObj['value']['el']['" + W3C_ELEMENT + "']",
+             i4 + "SET FrameBody TO $'''{\"id\": {\"" + W3C_ELEMENT + "\": \"%FrameElId%\"}}'''",
+             web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", i4),
+             i3 + "END",
+             i2 + "END");
+    path = [];
+  }
   path.forEach(function (idx, n) {
     var ind = n === 0 ? i2 : i3;
     if (n > 0) { out.push(i2 + "IF FrameStatus = 200 THEN"); }
@@ -2753,7 +2791,10 @@ function usableSteps(rec) {
     var st = steps[i];
     if (USABLE_TYPES.indexOf(st.type) >= 0) {
       var cp = Object.assign({}, st, { _i: i });
-      if (Array.isArray(st.frame) && st.frame.length && st.target && st.target !== "main") { cp.crossFrame = true; }
+      if (Array.isArray(st.frame) && st.frame.length && st.target && st.target !== "main") {
+        cp.crossFrame = true;
+        try { cp.frameHost = new URL(st.target).hostname; } catch (e) { /* URL でなければ番号で切り替える */ }
+      }
       out.push(cp);
       last = cp; lastPress = "";
       continue;
@@ -2768,6 +2809,7 @@ function usableSteps(rec) {
       pr.selectors = last.selectors;
       if (last.frame) { pr.frame = last.frame; }
       if (last.crossFrame) { pr.crossFrame = true; }
+      if (last.frameHost) { pr.frameHost = last.frameHost; }
     }
     out.push(pr);
     lastPress = k;
@@ -3105,6 +3147,7 @@ function buildBatch(steps, assigns, title, options) {
       }
       if (Array.isArray(st.frame) && st.frame.length) { copy.frame = st.frame; }
       if (st.crossFrame) { copy.crossFrame = true; }
+      if (st.crossFrame && st.frameHost) { copy.frameHost = st.frameHost; }
       if (st.type === "change" && st.typeKeys) { copy.typeKeys = true; }
       var v = st.value === undefined ? "" : st.value;
       if (as.secret) { v = "{{SECRET:" + as.secret + "}}"; }
@@ -3584,11 +3627,12 @@ function parseRobin(text) {
   var l0 = find(function (l) { return l.indexOf("%RowId% / %RowKey% 開始" + Q3) >= 0; });
   var l1 = find(function (l) { return l === "# ここまで来たら成功"; }, l0);
   var from = l0 >= 0 ? l0 + 1 : lines.length, to = l1 >= 0 ? l1 : lines.length;
-  var loop = [], pend = null, extra = {}, st, xfCur = null;
+  var loop = [], pend = null, extra = {}, st, xfCur = null, xfHost = "";
   // 埋め込み画面（別のサイト）の中の操作なら、フレームの番号と crossFrame を戻す
   var push = function (x) {
     if (xfCur !== null && x.type !== "comment" && x.type !== "screenshot") {
       x.frame = xfCur.slice(); x.crossFrame = true;
+      if (xfHost) { x.frameHost = xfHost; }
     }
     loop.push(x);
   };
@@ -3597,7 +3641,10 @@ function parseRobin(text) {
     ln = lines[i];
     var pm = /^# (Enter|Tab|Escape) キーを押す/.exec(ln);
     if (startsWith(ln, "# 埋め込み画面（別のサイト）の中へ切り替える frame=")) {
-      try { xfCur = JSON.parse(ln.split("frame=").slice(1).join("frame=")); } catch (e) { xfCur = null; }
+      var xtail = ln.split("frame=").slice(1).join("frame=");
+      var xhi = xtail.indexOf(" host=");
+      xfHost = xhi >= 0 ? xtail.slice(xhi + 6).trim() : "";
+      try { xfCur = JSON.parse(xhi >= 0 ? xtail.slice(0, xhi) : xtail); } catch (e) { xfCur = null; }
     } else if (ln === "# 埋め込み画面から元の画面へ戻る") {
       xfCur = null;
     } else if (pm) {
@@ -4706,6 +4753,10 @@ function buildRobin(batch, opt) {
   A("# PAD は長すぎる 1 行を貼り付けても黙って無視するため、短い行に分けて継ぎ足す。");
   A("# （%JsAct% は直前までの内容。順番どおりに貼ること）");
   robinJsChunks(jsOne).forEach(A);
+  if (loopSteps.some(function (s) { return xframeOf(s) && frameHost(s); })) {
+    A("# 埋め込み画面（iframe）を、読み込んだ先のサイト名で探す JavaScript（同じく継ぎ足す）");
+    robinJsChunks(FRAME_FIND_JS, 100, "FrameFindJs").forEach(A);
+  }
   A("# ※ 継ぎ足しがうまくいかない場合は、共通 JavaScript（変換器のコピー機能、または");
   A("#   Python 版が同時に出力する .jsact ファイル）の中身を「変数の設定」アクション");
   A("#   （変数名 JsAct）の値の欄に手で貼り付けてもよい。");
@@ -5347,10 +5398,11 @@ function buildRobin(batch, opt) {
     var lst = loopSteps[li], lt = lst.type;
     if (lt !== "comment") {
       var xf = xframeOf(lst);
-      if (JSON.stringify(xf) !== JSON.stringify(xfCur)) {
+      var xk = xf !== null ? [xf, frameHost(lst)] : null;
+      if (JSON.stringify(xk) !== JSON.stringify(xfCur)) {
         if (xfCur !== null) { L = L.concat(robinFrameTop(inner)); }
-        if (xf !== null) { L = L.concat(robinFrameIn(xf, inner)); }
-        xfCur = xf;
+        if (xf !== null) { L = L.concat(robinFrameIn(xf, inner, frameHost(lst))); }
+        xfCur = xk;
       }
     }
     // 埋め込み画面の中へ切り替えたあとは、その画面がいちばん外になる
@@ -5613,6 +5665,7 @@ root.PadConvert = {
   flowSummary: flowSummary,
   padCopyNormalize: padCopyNormalize,
   STEP_WAIT: STEP_WAIT,
+  FRAME_FIND_JS: FRAME_FIND_JS,
   shotFmt: shotFmt,
   checkOf: checkOf,
   batchToSteps: batchToSteps,

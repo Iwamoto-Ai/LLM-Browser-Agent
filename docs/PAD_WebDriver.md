@@ -778,6 +778,12 @@ Robin の冒頭（`SET BaseDir`・`SET ShareRoot` など）に書き込まれる
 「操作の並び」（`/actions`）で本物のキー入力として送る。画面の中で作った偽のキー入力は、
 Salesforce の検索窓などが受け付けないことがあるため。今は loop の中だけで使える。
 
+**`frameHost`（埋め込み画面をサイト名で探す）** … `crossFrame` の手順に `"frameHost": "box.com"` を
+付けると、フレームの番号ではなく、`src` にその名前を含む iframe を探して中へ切り替える
+（部品の中の iframe も探し、見えているものを優先する）。Salesforce は前に開いた画面の
+iframe も残すので、番号では別の画面に入ることがある。録画から変換するときは、
+録画の `target`（埋め込み画面の URL）のサイト名が自動で入る。
+
 **`change` の `typeKeys`（キー入力として打ち込む）** … `"typeKeys": true` を付けると、値を
 JavaScript で入れずに、入力欄へフォーカスして中身を選んでから、WebDriver の `/actions` で
 1 文字ずつ打ち込む。Salesforce の全体検索のように、JavaScript で入れた値を受け付けない欄に使う。

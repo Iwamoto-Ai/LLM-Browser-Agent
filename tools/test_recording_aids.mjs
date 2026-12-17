@@ -309,6 +309,23 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   check(r.ok && hit.join() === "tab", "text/ で部品の中のタブを押せない: " + JSON.stringify(r) + " " + hit.join());
 }
 {
+  // 埋め込み画面をサイト名で探す：部品の中の iframe も見つけ、見えているものを優先する
+  const dom = new JSDOM('<body><iframe id="hid" src="about:blank#app.box.com/old" style="display:none"></iframe>' +
+                        '<iframe id="vf" src="about:blank#force.com"></iframe><div id="host"></div></body>',
+                        { runScripts: "outside-only" });
+  const w = dom.window, d = w.document;
+  w.Element.prototype.getClientRects = function () {
+    return this.style && this.style.display === "none" ? [] : [{ width: 1, height: 1 }];
+  };
+  const sr = d.getElementById("host").attachShadow({ mode: "open" });
+  sr.innerHTML = '<iframe id="box" src="about:blank#app.box.com/embed"></iframe>';
+  const find = w.eval("(function () { return function () { " + P.FRAME_FIND_JS + " }; })()");
+  let r = find("app.box.com");
+  check(r.ok && r.el.id === "box", "部品の中の見えている iframe を選ばない: " + (r.el && r.el.id));
+  r = find("example.com");
+  check(!r.ok, "無いサイト名なのに iframe を返した");
+}
+{
   // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ
   const dom = new JSDOM('<body>' +
     '<h2>商談</h2><table><tr><td><a id="s" href="#">商談A</a></td><td>PM-1</td></tr></table>' +

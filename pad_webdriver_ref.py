@@ -850,7 +850,7 @@ def write_trace(trace: list, path: str, batch_title: str) -> str:
     return os.path.abspath(path)
 
 
-def _robin_js_chunks(js: str, width: int = 100) -> list:
+def _robin_js_chunks(js: str, width: int = 100, var: str = "JsAct") -> list:
     """長い 1 行は PAD への貼り付けで無視されるため、JS を短い行に分割して連結する。
 
       SET JsAct TO $'''<1つ目>'''
@@ -867,8 +867,8 @@ def _robin_js_chunks(js: str, width: int = 100) -> list:
         i = end
     lines = []
     for n, c in enumerate(chunks):
-        head = "" if n == 0 else "%JsAct%"
-        lines.append(f"SET JsAct TO $'''{head}{c}'''")
+        head = "" if n == 0 else f"%{var}%"
+        lines.append(f"SET {var} TO $'''{head}{c}'''")
     return lines
 
 
@@ -2341,15 +2341,57 @@ def _robin_frame_top(indent: str) -> list:
             _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", indent)]
 
 
-def _robin_frame_in(path: list, indent: str) -> list:
-    """埋め込み画面（別のサイト）の中へ切り替える。遅れて出るので、切り替えられるまで待つ（最大 StepWait 秒）。"""
+# 埋め込み画面（iframe）を、読み込んだ先のサイト名（src に含まれる文字）で探す。
+# 部品の中（shadow DOM）も探し、見えているものを優先する。Robin のリテラルと JSON の
+# 文字列に入れるので、引用符とバックスラッシュは使わない。
+FRAME_FIND_JS = (
+    "var h = arguments[0], all = []; "
+    "function walk(r) { var fs = r.querySelectorAll(`iframe, frame`); "
+    "for (var i = 0; i < fs.length; i++) { all.push(fs[i]); } "
+    "var es = r.querySelectorAll(`*`); "
+    "for (var j = 0; j < es.length; j++) { if (es[j].shadowRoot) { walk(es[j].shadowRoot); } } } "
+    "walk(document); var hit = null; "
+    "for (var k = 0; k < all.length; k++) { var f = all[k]; "
+    "if (String(f.src || ``).indexOf(h) < 0) { continue; } "
+    "if (f.getClientRects().length > 0) { return { ok: true, el: f }; } "
+    "if (!hit) { hit = f; } } "
+    "return hit ? { ok: true, el: hit } : { ok: false };")
+# WebDriver が要素を返すときの名前（W3C の決まり）
+W3C_ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
+
+
+def _frame_host(st: dict) -> str:
+    """埋め込み画面のサイト名。Robin と JSON にそのまま入れるので、使える文字だけ残す。"""
+    return "".join(ch for ch in str(st.get("frameHost") or "") if ch.isascii() and (ch.isalnum() or ch in ".-"))
+
+
+def _robin_frame_in(path: list, indent: str, host: str = "") -> list:
+    """埋め込み画面（別のサイト）の中へ切り替える。遅れて出るので、切り替えられるまで待つ（最大 StepWait 秒）。
+
+    サイト名（host）があれば、src にその名前を含む iframe を探して切り替える。
+    Salesforce は前に開いた画面の iframe も残すので、番号だと別の画面に入ることがある。"""
     i2, i3 = indent + "    ", indent + "        "
-    out = [f"{indent}# 埋め込み画面（別のサイト）の中へ切り替える frame={json.dumps(path)}",
+    mark = f"# 埋め込み画面（別のサイト）の中へ切り替える frame={json.dumps(path)}" + (f" host={host}" if host else "")
+    out = [f"{indent}{mark}",
            f"{indent}SET FrameOk TO False",
            f"{indent}SET FrameWaited TO 0",
            f"{indent}LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
            f"{i2}SET FrameBody TO $'''{{\"id\": null}}'''",
            _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", i2)]
+    if host:
+        i4 = i3 + "    "
+        out += [f"{i2}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\"]}}'''",
+                _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", i2),
+                f"{i2}SET FrameStatus TO 0",
+                f"{i2}IF FindStatus = 200 THEN",
+                f"{i3}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+                f"{i3}IF FindObj['value']['ok'] = True THEN",
+                f"{i4}SET FrameElId TO FindObj['value']['el']['{W3C_ELEMENT}']",
+                f"{i4}SET FrameBody TO $'''{{\"id\": {{\"{W3C_ELEMENT}\": \"%FrameElId%\"}}}}'''",
+                _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", i4),
+                f"{i3}END",
+                f"{i2}END"]
+        path = []
     for n, idx in enumerate(path):
         cond = "" if n == 0 else f"{i2}IF FrameStatus = 200 THEN"
         ind = i2 if n == 0 else i3
@@ -2815,18 +2857,23 @@ def parse_robin(text: str):
     loop = []
     pend, extra = None, {}
     xf_cur = None
+    xf_host = ""
 
     def push(st):
         """埋め込み画面（別のサイト）の中の操作なら、フレームの番号と crossFrame を戻す。"""
         if xf_cur is not None and st.get("type") not in ("comment", "screenshot"):
             st["frame"] = list(xf_cur)
             st["crossFrame"] = True
+            if xf_host:
+                st["frameHost"] = xf_host
         loop.append(st)
     for i in range(l0 + 1 if l0 >= 0 else len(lines), l1 if l1 >= 0 else len(lines)):
         ln = lines[i]
         if ln.startswith("# 埋め込み画面（別のサイト）の中へ切り替える frame="):
+            tail = ln.split("frame=", 1)[1]
+            xf_host = tail.split(" host=", 1)[1].strip() if " host=" in tail else ""
             try:
-                xf_cur = json.loads(ln.split("frame=", 1)[1])
+                xf_cur = json.loads(tail.split(" host=", 1)[0])
             except ValueError:
                 xf_cur = None
         elif ln == "# 埋め込み画面から元の画面へ戻る":
@@ -3995,6 +4042,10 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A("# （%JsAct% は直前までの内容。順番どおりに貼ること）")
     for line in _robin_js_chunks(js_one):
         A(line)
+    if any(_xframe_of(s) and _frame_host(s) for s in loop_steps):
+        A("# 埋め込み画面（iframe）を、読み込んだ先のサイト名で探す JavaScript（同じく継ぎ足す）")
+        for line in _robin_js_chunks(FRAME_FIND_JS, var="FrameFindJs"):
+            A(line)
     A("# ※ 継ぎ足しがうまくいかない場合は、共通 JavaScript（変換器のコピー機能、または")
     A("#   Python 版が同時に出力する .jsact ファイル）の中身を「変数の設定」アクション")
     A("#   （変数名 JsAct）の値の欄に手で貼り付けてもよい。")
@@ -4664,12 +4715,13 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         t = st.get("type")
         if t != "comment":
             xf = _xframe_of(st)
-            if xf != xf_cur:
+            xk = (tuple(xf), _frame_host(st)) if xf is not None else None
+            if xk != xf_cur:
                 if xf_cur is not None:
                     L.extend(_robin_frame_top(inner))
                 if xf is not None:
-                    L.extend(_robin_frame_in(xf, inner))
-                xf_cur = xf
+                    L.extend(_robin_frame_in(xf, inner, _frame_host(st)))
+                xf_cur = xk
         # 埋め込み画面の中へ切り替えたあとは、その画面がいちばん外になる
         _GEN["frame"] = None if xf_cur is not None else _frame_of(st)
         if t == "comment":

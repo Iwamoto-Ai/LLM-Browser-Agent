@@ -2016,7 +2016,7 @@ def test_press_key_and_cross_site_frame(tmp_path):
         {"type": "change", "value": "{{番号}}", "selectors": [["aria/検索..."]], "typeKeys": True},
         {"type": "press", "key": "Enter", "selectors": [["aria/検索..."]]},
         {"type": "capture", "name": "商談名", "selectors": [["[data-testid=item-list-breadcrumb-list] h1"]],
-         "frame": [0], "crossFrame": True},
+         "frame": [0], "crossFrame": True, "frameHost": "app.box.com"},
         {"type": "click", "selectors": [["aria/概要"]]},
     ]
     out = pad.write_robin(b, r"C:\temp\d.csv", "番号", str(tmp_path / "r.robin.txt"))
@@ -2036,8 +2036,16 @@ def test_press_key_and_cross_site_frame(tmp_path):
     pb = lines[lines.index("# Enter キーを押す（キーボードの操作として送る）") + 2]
     assert pb.startswith("SET ActBody") and '"args": [["aria/検索..."], "focus", ""]' in pb
     # 埋め込み画面の中へ切り替え（遅れて出るので待つ）→ 読み取り → 元の画面へ戻る
-    fi = lines.index("# 埋め込み画面（別のサイト）の中へ切り替える frame=[0]")
+    fi = lines.index("# 埋め込み画面（別のサイト）の中へ切り替える frame=[0] host=app.box.com")
     assert lines[fi + 3] == "LOOP WHILE FrameOk = False AND FrameWaited < StepWait"
+    # サイト名で iframe を探し、見つけた要素へ切り替える（番号だと前に開いた画面の iframe に入ることがある）
+    fb = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET FindBody TO"))
+    assert lines[fb] == "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"app.box.com\"]}'''"
+    js = "".join(ln.split("$'''", 1)[1][:-3].replace("%FrameFindJs%", "", 1)
+                 for ln in lines if ln.startswith("SET FrameFindJs TO"))
+    assert js == pad.FRAME_FIND_JS and all(len(ln) < 140 for ln in lines if ln.startswith("SET FrameFindJs"))
+    assert "SET FrameElId TO FindObj['value']['el']['element-6066-11e4-a52e-4f735466cecf']" in lines
+    assert not any(ln.startswith("SET FrameBody TO") and '"id": 0' in ln for ln in lines[fi:fi + 25])
     cap = next(i for i, ln in enumerate(lines) if ln.startswith("# 画面に出た値を読み取って、結果 CSV の「商談名」"))
     back = [i for i, ln in enumerate(lines) if ln == "# 埋め込み画面から元の画面へ戻る"]
     assert fi < cap < back[1] < next(i for i, ln in enumerate(lines) if ln.endswith("click aria/概要"))
