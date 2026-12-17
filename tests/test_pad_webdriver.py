@@ -2040,10 +2040,15 @@ def test_press_key_and_cross_site_frame(tmp_path):
     assert lines[fi + 6] == "LOOP WHILE FrameOk = False AND FrameWaited < StepWait"
     # WebDriver では中へ切り替えられない（Salesforce の画面の中の Box）ので、アドレスを取り出して開き直す
     fb = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET FindBody TO"))
-    assert lines[fb] == "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"app.box.com\", %CdpTgtResp%]}'''"
+    assert lines[fb] == "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"app.box.com\", %CdpTgtResp%, %CdpTgtBefore%]}'''"
     # Box のアドレスは、ブラウザーの管理情報（CDP の Target.getTargets）から取る（埋め込み画面の中身は読めないため）
     assert lines[fb - 5] == "SET CdpTgtBody TO $'''{\"cmd\": \"Target.getTargets\", \"params\": {}}'''"
     assert lines[fb - 4].startswith("Web.InvokeWebService.InvokeWebService Url: CdpUrl")
+    # 前の件の Box の画面と見分けるため、直前の手順の前に今ある埋め込み画面を控える
+    sn = lines.index("# 次の手順で開く埋め込み画面を見分けるため、今ある埋め込み画面を控えておく")
+    assert "Response=> CdpTgtBefore" in lines[sn + 2]
+    assert sn < lines.index("# Enter キーを押す（キーボードの操作として送る）") < fi
+    assert "SET CdpTgtBefore TO $'''null'''" in lines[:sn]
     assert "SET FrameSrc TO FindObj['value']['url']" in lines
     go = lines.index("SET FrameGo TO $'''{\"url\": \"%FrameSrc%\"}'''")
     assert lines[go + 1].startswith("Web.InvokeWebService.InvokeWebService Url: GoUrl")

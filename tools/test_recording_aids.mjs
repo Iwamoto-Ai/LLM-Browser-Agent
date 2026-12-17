@@ -350,6 +350,34 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   const find2 = dom2.window.eval("(function () { return function () { " + P.FRAME_FIND_JS + " }; })()");
   r = find2("box.com", two);
   check(r.ok && r.url.indexOf("/new?") >= 0, "今のレコードの ID を含む Box の画面を選ばない: " + JSON.stringify(r));
+  // 直前に控えた画面（前の件の Box）を除き、この件で新しく開いた画面だけを選ぶ
+  const twoId = { value: { targetInfos: [
+    { type: "iframe", targetId: "OLD", url: "https://app.box.com/embed/s/old" },
+    { type: "iframe", targetId: "NEW", url: "https://app.box.com/embed/s/new" }] } };
+  const before = { value: { targetInfos: [{ type: "iframe", targetId: "OLD", url: "https://app.box.com/embed/s/old" }] } };
+  r = find2("box.com", twoId, before);
+  check(r.ok && r.url === "https://app.box.com/embed/s/new", "前の件の Box の画面を除かない: " + JSON.stringify(r));
+  r = find2("box.com", before, before);
+  check(!r.ok, "新しい Box の画面がまだ無いのに、前の件の画面を選んだ: " + JSON.stringify(r));
+}
+{
+  // 読み取り（text）は見えている要素だけ。Salesforce は前に開いたレコードを隠して残すので、
+  // 部品の中にある項目でも、外側が隠れていれば読まない（前の件の値を取らないため）
+  const dom = new JSDOM('<body><div id="old" style="display:none"><div id="h1"></div></div><div id="h2"></div></body>',
+                        { runScripts: "outside-only" });
+  const w = dom.window, d = w.document;
+  const mk = (id, v) => {
+    const sr = d.getElementById(id).attachShadow({ mode: "open" });
+    sr.innerHTML = '<records-record-layout-item field-label="得意先発注番号"><span class="test-id__field-value">' + v + '</span></records-record-layout-item>';
+  };
+  mk("h1", "OLD-1");
+  const fn = w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  const sel = "records-record-layout-item[field-label=得意先発注番号] .test-id__field-value";
+  let r = fn([sel], "text", "");
+  check(!r.ok, "隠れた前の件の値を読んだ: " + JSON.stringify(r));
+  mk("h2", "NEW-2");
+  r = fn([sel], "text", "");
+  check(r.ok && r.text === "NEW-2", "見えている今の件の値を読まない: " + JSON.stringify(r));
 }
 {
   // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ

@@ -144,7 +144,7 @@ function hiddenEl(el) {
   if (deadEl(el)) { return true; }
   try {
     var v = el.ownerDocument.defaultView;
-    for (var p = el; p && p.nodeType === 1; p = p.parentElement) {
+    for (var p = el; p && p.nodeType === 1; p = p.parentElement || (p.parentNode && p.parentNode.host) || null) {
       var cs = v.getComputedStyle(p);
       if (cs && (cs.display === `none` || cs.visibility === `hidden`)) { return true; }
     }
@@ -248,7 +248,7 @@ function inClickable(el) {
 }
 function pickEl(list) {
   if (!list || !list.length) { return null; }
-  if (action === `click` || action === `fill`) {
+  if (action === `click` || action === `fill` || action === `text`) {
     var vis = [];
     for (var h = 0; h < list.length; h++) { if (LOOSE ? !deadEl(list[h]) : !hiddenEl(list[h])) { vis.push(list[h]); } }
     if (!vis.length) { return null; }
@@ -327,7 +327,7 @@ function find(sel) {
   var docs = allDocs();
   for (var j = 0; j < docs.length; j++) {
     var hit = findIn(docs[j], sel);
-    if (hit && (action === `click` || action === `fill`) && (LOOSE ? deadEl(hit) : hiddenEl(hit))) { hit = null; }
+    if (hit && (action === `click` || action === `fill` || action === `text`) && (LOOSE ? deadEl(hit) : hiddenEl(hit))) { hit = null; }
     if (hit) { return hit; }
   }
   return null;
@@ -2348,6 +2348,29 @@ def _robin_frame_top(indent: str, host: str = "") -> list:
             _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", indent)]
 
 
+def _next_opens_host(steps: list, i: int) -> bool:
+    """i 番目の次の手順（コメントを除く）が、サイト名で開き直す埋め込み画面の中の手順か。"""
+    for nx in steps[i + 1:]:
+        if nx.get("type") == "comment":
+            continue
+        return bool(_xframe_of(nx) and _frame_host(nx))
+    return False
+
+
+def _robin_snapshot_frames(indent: str) -> list:
+    """次の手順で開く埋め込み画面を見分けるため、今ある埋め込み画面（CDP の Target.getTargets）を控える。
+
+    Salesforce は前に開いたレコードのタブを裏に残すので、前の件の Box の画面も残っている。
+    控えておいた画面を除けば、この件で新しく開いた Box の画面だけが残る。"""
+    i2 = indent + "    "
+    return [f"{indent}# 次の手順で開く埋め込み画面を見分けるため、今ある埋め込み画面を控えておく",
+            f"{indent}SET CdpTgtBody TO $'''{{\"cmd\": \"Target.getTargets\", \"params\": {{}}}}'''",
+            _web("CdpUrl", "Post", "CdpTgtBody", "CdpTgtBefore", "CdpTgtBeforeStatus", indent),
+            f"{indent}IF CdpTgtBeforeStatus <> 200 THEN",
+            f"{i2}SET CdpTgtBefore TO $'''null'''",
+            f"{indent}END"]
+
+
 def _robin_leave_host_page(host: str, indent: str) -> list:
     """前の件が、開き直した埋め込み画面（host）の中で止まっていたら、元の画面へ戻る。"""
     i2, i3 = indent + "    ", indent + "        "
@@ -2379,9 +2402,11 @@ FRAME_FIND_JS = (
     "var es = r.querySelectorAll(`*`); "
     "for (var j = 0; j < es.length; j++) { if (es[j].shadowRoot) { walk(es[j].shadowRoot); } } } "
     "walk(document); "
-    "var cdp = arguments[1], th = [], hits = []; "
+    "var cdp = arguments[1], th = [], hits = [], old = [], bf = arguments[2]; "
+    "if (bf && bf.value && bf.value.targetInfos) { for (var b = 0; b < bf.value.targetInfos.length; b++) { "
+    "old.push(bf.value.targetInfos[b].targetId); } } "
     "if (cdp && cdp.value && cdp.value.targetInfos) { var ti = cdp.value.targetInfos; "
-    "for (var t = 0; t < ti.length; t++) { if (ti[t].type !== `iframe`) { continue; } "
+    "for (var t = 0; t < ti.length; t++) { if (ti[t].type !== `iframe` || old.indexOf(ti[t].targetId) >= 0) { continue; } "
     "var tu = String(ti[t].url || ``), thn = ``; try { thn = new URL(tu).hostname; } catch (e) { thn = ``; } "
     "if (thn && th.indexOf(thn) < 0) { th.push(thn); } "
     "if (tu.indexOf(`http`) === 0 && tu.indexOf(h) >= 0) { hits.push(tu); } } "
@@ -2461,7 +2486,7 @@ def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
         f"{i2}IF CdpTgtStatus <> 200 THEN",
         f"{i3}SET CdpTgtResp TO $'''null'''",
         f"{i2}END",
-        f"{i2}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\", %CdpTgtResp%]}}'''",
+        f"{i2}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\", %CdpTgtResp%, %CdpTgtBefore%]}}'''",
         _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", i2),
         f"{i2}IF FindStatus = 200 THEN",
         f"{i3}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
@@ -4789,11 +4814,13 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
         L.extend(_robin_frame_top(inner))
         for _h in xhosts:
             L.extend(_robin_leave_host_page(_h, inner))
+        if xhosts:
+            A(f"{inner}SET CdpTgtBefore TO $'''null'''")
     A("")
 
     m = 0
     xf_cur = None
-    for st in loop_steps:
+    for si, st in enumerate(loop_steps):
         t = st.get("type")
         if t != "comment":
             xf = _xframe_of(st)
@@ -4808,6 +4835,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
                 xf_cur = xk
         # 埋め込み画面の中へ切り替えたあとは、その画面がいちばん外になる
         _GEN["frame"] = None if xf_cur is not None else _frame_of(st)
+        if t != "comment" and xf_cur is None and _next_opens_host(loop_steps, si):
+            L.extend(_robin_snapshot_frames(inner))
         if t == "comment":
             A(f"{inner}# 💬 {_safe_comment(st.get('text', ''), cols)}")
             continue
