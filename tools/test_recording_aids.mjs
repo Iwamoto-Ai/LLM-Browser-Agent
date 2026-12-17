@@ -244,6 +244,22 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   check(on.w.document.getElementById("f").value === "PM1", "focus で入力値が変わった");
 }
 {
+  // typeKeys：入力欄にフォーカスして中身を選び、打ち込むキーの並びを返す。
+  // 目印が入力欄でない（検索ボタンなど）ときは、フォーカスのある入力欄を使う
+  const on = runAct('<button id="b" aria-label="検索...">検索...</button><input id="f" value="old">', ["#f"], "typeKeys", "PM1");
+  const d = on.w.document;
+  check(on.res.ok && d.activeElement.id === "f", "typeKeys で入力欄にフォーカスしない: " + JSON.stringify(on.res));
+  const body = JSON.parse(on.res.text);
+  const ks = body.actions[0].actions;
+  check(body.actions[0].type === "key" && ks.length === 6 && ks[0].type === "keyDown" && ks[0].value === "P" &&
+        ks[5].type === "keyUp" && ks[5].value === "1", "キーの並びが違う: " + on.res.text);
+  check(d.getElementById("f").value === "old", "typeKeys は JavaScript で値を書き換えない");
+  const fn = on.w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  d.getElementById("f").focus();
+  const r2 = fn(["#b"], "typeKeys", "X");
+  check(r2.ok && d.activeElement.id === "f", "ボタンを指したときにフォーカス中の入力欄へ打ち込まない: " + JSON.stringify(r2));
+}
+{
   // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ
   const dom = new JSDOM('<body>' +
     '<h2>商談</h2><table><tr><td><a id="s" href="#">商談A</a></td><td>PM-1</td></tr></table>' +

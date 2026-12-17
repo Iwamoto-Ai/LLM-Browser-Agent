@@ -570,7 +570,17 @@ var JS_ACT = [
 "  }",
 "  return { ok: txt.indexOf(value) >= 0, used: null };",
 "}",
-"var passes = (action === `click` || action === `fill` || action === `focus`) ? 2 : 1;",
+"var passes = (action === `click` || action === `fill` || action === `focus` || action === `typeKeys`) ? 2 : 1;",
+"function editable(x) {",
+"  if (!x) { return false; }",
+"  var tg = (x.tagName || ``).toLowerCase();",
+"  return tg === `input` || tg === `textarea` || x.isContentEditable === true;",
+"}",
+"function deepActive() {",
+"  var a = document.activeElement;",
+"  while (a && a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; }",
+"  return a;",
+"}",
 "for (var n = 0; n < cands.length * passes; n++) {",
 "  var i = n < cands.length ? n : n - cands.length;",
 "  LOOSE = n >= cands.length;",
@@ -580,6 +590,22 @@ var JS_ACT = [
 "    try { el.scrollIntoView({ block: `center` }); } catch (e) {}",
 "    window.__padClickAt = Date.now();",
 "    el.click();",
+"  } else if (action === `typeKeys`) {",
+"    if (!editable(el)) {",
+"      var innerEl = el.querySelector ? el.querySelector(`input, textarea`) : null;",
+"      var act0 = deepActive();",
+"      el = innerEl || (editable(act0) ? act0 : el);",
+"    }",
+"    try { el.scrollIntoView({ block: `center` }); } catch (e) {}",
+"    el.focus();",
+"    try { if (el.select) { el.select(); } } catch (e) {}",
+"    var ks = [];",
+"    var chars = Array.from(String(value));",
+"    for (var kc = 0; kc < chars.length; kc++) {",
+"      ks.push({ type: `keyDown`, value: chars[kc] });",
+"      ks.push({ type: `keyUp`, value: chars[kc] });",
+"    }",
+"    return { ok: true, used: cands[i], text: JSON.stringify({ actions: [{ type: `key`, id: `kb`, actions: ks }] }) };",
 "  } else if (action === `focus`) {",
 "    try { el.scrollIntoView({ block: `center` }); } catch (e) {}",
 "    var gotK = false;",
@@ -2381,6 +2407,24 @@ function robinPress(st, indent, stepNo, cols) {
   return out;
 }
 
+// 値をキー入力として 1 文字ずつ打ち込む（_robin_type_keys と同じ）
+function robinTypeKeys(st, indent, stepNo, cols) {
+  var cands = candidates(st);
+  var value = st.value === undefined ? "" : st.value;
+  var i2 = indent + "    ";
+  var out = [indent + "# 値をキー入力として打ち込む（画面が JavaScript で入れた値を受け付けないため）"];
+  out = out.concat(robinAct(cands, "typeKeys", value, indent, "type " + (cands.length ? cands[0] : ""), stepNo, cols));
+  out.push(indent + "IF RowError = " + robinStr("") + " THEN",
+           i2 + "SET KeyBody TO ActObj['value']['text']",
+           web("ActionsUrl", "Post", "KeyBody", "KeyResp", "KeyStatus", i2),
+           i2 + "IF KeyStatus <> 200 THEN",
+           i2 + "    SET RowError TO $'''ステップ" + stepNo + "（キー入力）で WebDriver が" +
+             "エラーを返しました（HTTP %KeyStatus%）'''",
+           i2 + "END",
+           indent + "END");
+  return out;
+}
+
 // 別のサイトの埋め込み画面（Box など）の中の操作なら、録画のフレーム番号の並び（_xframe_of と同じ）
 function xframeOf(st) {
   var f = st.frame;
@@ -2642,6 +2686,9 @@ function usableSteps(rec) {
     var k = pressKeyOf(st);
     if (!k || k === lastPress) { continue; }     // 同じキーが続けて入っているときは 1 回
     var pr = { type: "press", key: k, _i: i };
+    // 入力の直後にキーを押す欄（検索窓など）は、JavaScript で入れた値を受け付けないことが
+    // あるので、値もキー入力として打ち込む
+    if (last && last.type === "change") { last.typeKeys = true; }
     if (last && (last.type === "change" || last.type === "click") && last.selectors) {
       pr.selectors = last.selectors;
       if (last.frame) { pr.frame = last.frame; }
@@ -2983,6 +3030,7 @@ function buildBatch(steps, assigns, title, options) {
       }
       if (Array.isArray(st.frame) && st.frame.length) { copy.frame = st.frame; }
       if (st.crossFrame) { copy.crossFrame = true; }
+      if (st.type === "change" && st.typeKeys) { copy.typeKeys = true; }
       var v = st.value === undefined ? "" : st.value;
       if (as.secret) { v = "{{SECRET:" + as.secret + "}}"; }
       else if (as.varCol && as.varCol !== "?") { v = "{{" + as.varCol + "}}"; }
@@ -3314,7 +3362,7 @@ function parseRobin(text) {
   }
   function actAt(i) {
     var a = actArgs(lines[i]);
-    if (a && (a[1] === "click" || a[1] === "fill") && i > 0) {
+    if (a && (a[1] === "click" || a[1] === "fill" || a[1] === "focus" || a[1] === "typeKeys") && i > 0) {
       a = [firstFromNote(a[0], lines[i - 1])].concat(a.slice(1));
     }
     return a;
@@ -3539,6 +3587,8 @@ function parseRobin(text) {
         push(st);
       } else if (act === "fill") {
         push(framed({ type: "change", value: unvar(val), selectors: sels(cands) }, a));
+      } else if (act === "typeKeys") {
+        push(framed({ type: "change", value: unvar(val), selectors: sels(cands), typeKeys: true }, a));
       } else if (act === "click") {
         push(framed({ type: "click", selectors: sels(cands) }, a));
       } else {
@@ -4356,7 +4406,7 @@ function buildRobin(batch, opt) {
   // ダウンロードだけで画面を撮らないフローは、エビデンスの列に落ちてきたファイルの場所を入れる
   // 別のサイトの埋め込み画面の中の操作・キーの操作があるか（要る命令の URL だけを用意する）
   var usesXframe = loopSteps.some(function (st) { return !!xframeOf(st); });
-  var usesPress = loopSteps.some(function (st) { return st.type === "press"; });
+  var usesPress = loopSteps.some(function (st) { return st.type === "press" || (st.type === "change" && st.typeKeys); });
   var dlOnly = loopSteps.some(function (st) { return st.type === "download"; }) &&
                !loopSteps.some(function (st) { return st.type === "screenshot"; });
 
@@ -5287,6 +5337,14 @@ function buildRobin(batch, opt) {
         L = L.concat(robinAct([], "exists", atext, inner, "完了確認: " + atext, m, cols));
       }
       L = L.concat(robinFail(inner, capVals));
+      A("");
+      continue;
+    }
+    if (lt === "change" && lst.typeKeys) {
+      m += 1;
+      L = L.concat(robinTypeKeys(lst, inner, m, cols));
+      L = L.concat(robinFail(inner, capVals));
+      A(inner + "WAIT 1");
       A("");
       continue;
     }

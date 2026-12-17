@@ -380,7 +380,17 @@ if (action === `exists`) {
   }
   return { ok: txt.indexOf(value) >= 0, used: null };
 }
-var passes = (action === `click` || action === `fill` || action === `focus`) ? 2 : 1;
+var passes = (action === `click` || action === `fill` || action === `focus` || action === `typeKeys`) ? 2 : 1;
+function editable(x) {
+  if (!x) { return false; }
+  var tg = (x.tagName || ``).toLowerCase();
+  return tg === `input` || tg === `textarea` || x.isContentEditable === true;
+}
+function deepActive() {
+  var a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; }
+  return a;
+}
 for (var n = 0; n < cands.length * passes; n++) {
   var i = n < cands.length ? n : n - cands.length;
   LOOSE = n >= cands.length;
@@ -390,6 +400,22 @@ for (var n = 0; n < cands.length * passes; n++) {
     try { el.scrollIntoView({ block: `center` }); } catch (e) {}
     window.__padClickAt = Date.now();
     el.click();
+  } else if (action === `typeKeys`) {
+    if (!editable(el)) {
+      var innerEl = el.querySelector ? el.querySelector(`input, textarea`) : null;
+      var act0 = deepActive();
+      el = innerEl || (editable(act0) ? act0 : el);
+    }
+    try { el.scrollIntoView({ block: `center` }); } catch (e) {}
+    el.focus();
+    try { if (el.select) { el.select(); } } catch (e) {}
+    var ks = [];
+    var chars = Array.from(String(value));
+    for (var kc = 0; kc < chars.length; kc++) {
+      ks.push({ type: `keyDown`, value: chars[kc] });
+      ks.push({ type: `keyUp`, value: chars[kc] });
+    }
+    return { ok: true, used: cands[i], text: JSON.stringify({ actions: [{ type: `key`, id: `kb`, actions: ks }] }) };
   } else if (action === `focus`) {
     try { el.scrollIntoView({ block: `center` }); } catch (e) {}
     var gotK = false;
@@ -2198,6 +2224,28 @@ def _robin_press(st: dict, indent: str, step_no: int, cols: list) -> list:
     return out
 
 
+def _robin_type_keys(st: dict, indent: str, step_no: int, cols: list) -> list:
+    """値をキー入力として 1 文字ずつ打ち込む（change の typeKeys）。
+
+    JavaScript で value を入れても、画面の部品（Salesforce の全体検索など）が
+    受け付けないことがある。共通 JS で入力欄にフォーカスを合わせて中身を選び、
+    打ち込むキーの並びを作らせて、それを WebDriver の /actions で送る。"""
+    cands = _candidates(st)
+    value = st.get("value", "")
+    i2 = indent + "    "
+    out = [f"{indent}# 値をキー入力として打ち込む（画面が JavaScript で入れた値を受け付けないため）"]
+    out += _robin_act(cands, "typeKeys", value, indent, f"type {cands[0] if cands else ''}", step_no, cols)
+    out += [f"{indent}IF RowError = {_robin_str('')} THEN",
+            f"{i2}SET KeyBody TO ActObj['value']['text']",
+            _web("ActionsUrl", "Post", "KeyBody", "KeyResp", "KeyStatus", i2),
+            f"{i2}IF KeyStatus <> 200 THEN",
+            f"{i2}    SET RowError TO $'''ステップ{step_no}（キー入力）で WebDriver が"
+            "エラーを返しました（HTTP %KeyStatus%）'''",
+            f"{i2}END",
+            f"{indent}END"]
+    return out
+
+
 def _xframe_of(st: dict):
     """別のサイトの埋め込み画面（Box など）の中の操作なら、録画のフレーム番号の並び。
 
@@ -2539,7 +2587,7 @@ def parse_robin(text: str):
     def act_at(i):
         """i 行目の操作。目印の候補は直前のコメントで録画の並びに戻す。"""
         a = _act_args(lines[i])
-        if a and a[1] in ("click", "fill") and i > 0:
+        if a and a[1] in ("click", "fill", "focus", "typeKeys") and i > 0:
             a = [_first_from_note(a[0], lines[i - 1])] + a[1:]
         return a
 
@@ -2778,6 +2826,9 @@ def parse_robin(text: str):
                 push(st)
             elif act == "fill":
                 push(framed({"type": "change", "value": unvar(val), "selectors": sels(cands)}, a))
+            elif act == "typeKeys":
+                push(framed({"type": "change", "value": unvar(val), "selectors": sels(cands),
+                             "typeKeys": True}, a))
             elif act == "click":
                 push(framed({"type": "click", "selectors": sels(cands)}, a))
             else:
@@ -3649,7 +3700,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
                and not any(s.get("type") == "screenshot" for s in loop_steps))
     # 別のサイトの埋め込み画面の中の操作・キーの操作があるか（要る命令の URL だけを用意する）
     uses_xframe = any(_xframe_of(s) for s in loop_steps)
-    uses_press = any(s.get("type") == "press" for s in loop_steps)
+    uses_press = any(s.get("type") == "press" or (s.get("type") == "change" and s.get("typeKeys"))
+                     for s in loop_steps)
 
     # 起点へ戻る URL（recover が空のときのフォールバックに使う）
     start_url = ""
@@ -4607,6 +4659,13 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
                 L.extend(_robin_act([], "exists", text, inner,
                                     f"完了確認: {text}", m, cols))
             L.extend(_robin_fail(inner, _cap_vals))
+            A("")
+            continue
+        if t == "change" and st.get("typeKeys"):
+            m += 1
+            L.extend(_robin_type_keys(st, inner, m, cols))
+            L.extend(_robin_fail(inner, _cap_vals))
+            A(f"{inner}WAIT 1")
             A("")
             continue
         if t in ("click", "doubleClick", "change"):

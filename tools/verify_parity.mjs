@@ -93,7 +93,7 @@ const PRESS_BATCH = path.join(os.tmpdir(), "parity_press_batch.json");
   const b = JSON.parse(fs.readFileSync("tests/fixtures/robin_parse_rich_batch.json", "utf8"));
   b.loop = [
     { type: "click", selectors: [["aria/検索"]] },
-    { type: "change", value: "{{番号}}", selectors: [["aria/検索..."]] },
+    { type: "change", value: "{{番号}}", selectors: [["aria/検索..."]], typeKeys: true },
     { type: "press", key: "Enter", selectors: [["aria/検索..."]] },
     { type: "press", key: "Tab" },
     { type: "capture", name: "発注番号", selectors: [["pierce/records-record-layout-item[field-label=得意先発注番号] .test-id__field-value"]] },

@@ -778,6 +778,16 @@ Robin の冒頭（`SET BaseDir`・`SET ShareRoot` など）に書き込まれる
 「操作の並び」（`/actions`）で本物のキー入力として送る。画面の中で作った偽のキー入力は、
 Salesforce の検索窓などが受け付けないことがあるため。今は loop の中だけで使える。
 
+**`change` の `typeKeys`（キー入力として打ち込む）** … `"typeKeys": true` を付けると、値を
+JavaScript で入れずに、入力欄へフォーカスして中身を選んでから、WebDriver の `/actions` で
+1 文字ずつ打ち込む。Salesforce の全体検索のように、JavaScript で入れた値を受け付けない欄に使う。
+目印が入力欄でない（検索ボタンなど）ときは、その中の入力欄か、フォーカスのある入力欄に打ち込む。
+録画から変換するときは、**直後にキー（Enter など）を押す入力**に自動で付く。
+
+```json
+{"type": "change", "value": "{{プロジェクト番号}}", "selectors": [["aria/検索..."]], "typeKeys": true}
+```
+
 **別のサイトの埋め込み画面（Box など）** … Salesforce の「資料」タブの Box のように、別のサイトの
 画面が埋め込まれているとき、その中はページの外の JavaScript からは読めない（ブラウザーの決まり）。
 録画の `target` が埋め込み画面の URL になっている手順には、変換器が `"crossFrame": true` を付ける。

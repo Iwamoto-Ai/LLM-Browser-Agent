@@ -2013,7 +2013,7 @@ def test_press_key_and_cross_site_frame(tmp_path):
     JavaScript から読めないので、WebDriver で画面の中へ切り替えてから操作し、元に戻す。"""
     b = load_recording(_RICH)
     b["loop"] = [
-        {"type": "change", "value": "{{番号}}", "selectors": [["aria/検索..."]]},
+        {"type": "change", "value": "{{番号}}", "selectors": [["aria/検索..."]], "typeKeys": True},
         {"type": "press", "key": "Enter", "selectors": [["aria/検索..."]]},
         {"type": "capture", "name": "商談名", "selectors": [["[data-testid=item-list-breadcrumb-list] h1"]],
          "frame": [0], "crossFrame": True},
@@ -2024,9 +2024,14 @@ def test_press_key_and_cross_site_frame(tmp_path):
     lines = [ln.strip() for ln in txt.split("\n")]
     assert "SET ActionsUrl TO $'''%DriverUrl%/session/%SessionId%/actions'''" in lines
     assert "SET FrameUrl TO $'''%DriverUrl%/session/%SessionId%/frame'''" in lines
-    k = next(i for i, ln in enumerate(lines) if ln.startswith("SET KeyBody TO"))
+    k = next(i for i, ln in enumerate(lines) if ln.startswith("SET KeyBody TO $'''"))
     assert '"value": "\\\\uE007"' in lines[k]                   # Robin では \\ が 1 文字の \ になる
     assert lines[k + 1].startswith("Web.InvokeWebService.InvokeWebService Url: ActionsUrl Method: Web.Method.Post")
+    # 値はキー入力として打ち込む：共通 JS が作ったキーの並びを /actions へ送る
+    ti = lines.index("# 値をキー入力として打ち込む（画面が JavaScript で入れた値を受け付けないため）")
+    assert '"args": [["aria/検索..."], "typeKeys", "%Col1%"]' in lines[ti + 2]
+    kb = lines.index("SET KeyBody TO ActObj['value']['text']")
+    assert ti < kb and lines[kb + 1].startswith("Web.InvokeWebService.InvokeWebService Url: ActionsUrl")
     # 先に入力欄へフォーカスを合わせてから送る（click() ではフォーカスが移らず、キーが届かない）
     pb = lines[lines.index("# Enter キーを押す（キーボードの操作として送る）") + 2]
     assert pb.startswith("SET ActBody") and '"args": [["aria/検索..."], "focus", ""]' in pb
