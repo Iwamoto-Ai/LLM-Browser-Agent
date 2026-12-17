@@ -269,6 +269,25 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   check(r.ok && d.activeElement.id === "f", "ボタンを指した focus で入力欄のフォーカスが外れた: " + JSON.stringify(r));
 }
 {
+  // Salesforce の項目は部品の中（shadow DOM）にある。pierce/ と、普通の CSS で見つからないときは
+  // 部品の中まで探す。部品の境目をまたぐ「A B」も、A の中（部品の中を含む）から B を探す
+  const dom = new JSDOM('<body><div id="host"></div><div id="other"></div></body>', { runScripts: "outside-only" });
+  const w = dom.window, d = w.document;
+  const sr = d.getElementById("host").attachShadow({ mode: "open" });
+  sr.innerHTML = '<records-record-layout-item field-label="得意先発注番号"><div id="inner"></div></records-record-layout-item>';
+  const sr2 = sr.getElementById("inner").attachShadow({ mode: "open" });
+  sr2.innerHTML = '<span class="test-id__field-value">PO-123</span>';
+  const sr3 = d.getElementById("other").attachShadow({ mode: "open" });
+  sr3.innerHTML = '<records-record-layout-item field-label="別"><span class="test-id__field-value">NG</span></records-record-layout-item>';
+  const fn = w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  let r = fn(["pierce/records-record-layout-item[field-label=得意先発注番号] .test-id__field-value"], "text", "");
+  check(r.ok && r.text === "PO-123", "pierce/ で部品の中の項目を読めない: " + JSON.stringify(r));
+  r = fn(["records-record-layout-item[field-label=得意先発注番号] .test-id__field-value"], "text", "");
+  check(r.ok && r.text === "PO-123", "普通の CSS で部品の中まで探さない: " + JSON.stringify(r));
+  r = fn(["records-record-layout-item[field-label=無い] .test-id__field-value"], "text", "");
+  check(!r.ok, "無い項目なのに読めた: " + JSON.stringify(r));
+}
+{
   // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ
   const dom = new JSDOM('<body>' +
     '<h2>商談</h2><table><tr><td><a id="s" href="#">商談A</a></td><td>PM-1</td></tr></table>' +

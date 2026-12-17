@@ -157,6 +157,43 @@ function qs(doc, sel) {
 function qsa(doc, sel) {
   try { return doc.querySelectorAll(sel); } catch (e) { return []; }
 }
+function splitDesc(sel) {
+  var toks = [], cur = ``, depth = 0;
+  for (var k = 0; k < sel.length; k++) {
+    var ch = sel.charAt(k);
+    if (ch === `[` || ch === `(`) { depth++; }
+    if (ch === `]` || ch === `)`) { depth--; }
+    if (ch === ` ` && depth === 0) { if (cur) { toks.push(cur); } cur = ``; continue; }
+    cur += ch;
+  }
+  if (cur) { toks.push(cur); }
+  var out = [];
+  for (var t = 0; t < toks.length; t++) {
+    var tk = toks[t], n = out.length;
+    var glue = n && (tk === `>` || tk === `+` || tk === `~` || out[n - 1].slice(-1) === `>` ||
+      out[n - 1].slice(-1) === `+` || out[n - 1].slice(-1) === `~` || tk.charAt(0) === `>`);
+    if (glue) { out[n - 1] = out[n - 1] + ` ` + tk; } else { out.push(tk); }
+  }
+  return out;
+}
+function deepIn(root, sel, out) {
+  var hits = qsa(root, sel);
+  for (var k = 0; k < hits.length; k++) { if (out.indexOf(hits[k]) < 0) { out.push(hits[k]); } }
+  if (root.shadowRoot) { deepIn(root.shadowRoot, sel, out); }
+  var all = qsa(root, `*`);
+  for (var m = 0; m < all.length; m++) { if (all[m].shadowRoot) { deepIn(all[m].shadowRoot, sel, out); } }
+  return out;
+}
+function deepQuery(doc, sel) {
+  var parts = splitDesc(String(sel).trim());
+  var cur = [doc];
+  for (var p = 0; p < parts.length && cur.length; p++) {
+    var nxt = [];
+    for (var c = 0; c < cur.length; c++) { deepIn(cur[c], parts[p], nxt); }
+    cur = nxt;
+  }
+  return parts.length ? cur : [];
+}
 function byXPath(doc, xp) {
   try { return doc.evaluate(xp, doc, null, 9, null).singleNodeValue; }
   catch (e) { return null; }
@@ -249,8 +286,10 @@ function findIn(doc, sel) {
       }
       return null;
     }
-    if (sel.indexOf(`pierce/`) === 0) { sel = sel.slice(7); }
-    return pickEl(qsa(doc, sel));
+    if (sel.indexOf(`pierce/`) === 0) { return pickEl(deepQuery(doc, sel.slice(7))); }
+    var plain = pickEl(qsa(doc, sel));
+    if (plain) { return plain; }
+    return pickEl(deepQuery(doc, sel));
   } catch (e) { return null; }
 }
 function find(sel) {
