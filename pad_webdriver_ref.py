@@ -2357,13 +2357,13 @@ FRAME_FIND_JS = (
     "for (var q = 0; q < list.length; q++) { var hn = ``; "
     "try { hn = new URL(list[q].src, location.href).hostname; } catch (e) { hn = ``; } "
     "if (hn && hs.indexOf(hn) < 0) { hs.push(hn); } } "
-    "var res = { ok: false, n: list.length, hosts: hs.join(` `) }; "
-    "if (idx >= 0) { if (idx < list.length) { res.ok = true; res.el = list[idx]; } return res; } "
+    "var res = { ok: false, n: list.length, fi: -1, hosts: hs.join(` `) }; "
+    "function pick(f) { for (var w = 0; w < window.length; w++) { "
+    "if (window[w] === f.contentWindow) { res.fi = w; res.ok = true; return res; } } return res; } "
+    "if (idx >= 0) { return idx < list.length ? pick(list[idx]) : res; } "
     "for (var p = 0; p < list.length; p++) { "
-    "if (String(list[p].src || ``).indexOf(h) >= 0) { res.ok = true; res.el = list[p]; return res; } } "
+    "if (String(list[p].src || ``).indexOf(h) >= 0) { pick(list[p]); if (res.ok) { return res; } } } "
     "return res;")
-# WebDriver が要素を返すときの名前（W3C の決まり）
-W3C_ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
 
 def _frame_host(st: dict) -> str:
@@ -2413,7 +2413,7 @@ def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
        見えている iframe から順に中へ入り、今のアドレスにサイト名を含むかを確かめる。
     切り替えられなければ、その画面にある埋め込み画面のサイト名を添えて失敗にする。"""
     ii = [indent + "    " * k for k in range(12)]
-    el_body = f"SET FrameBody TO $'''{{\"id\": {{\"{W3C_ELEMENT}\": \"%FrameElId%\"}}}}'''"
+    el_body = "SET FrameBody TO $'''{\"id\": %FrameFi%}'''"
     top_body = "SET FrameBody TO $'''{\"id\": null}'''"
     return [
         f"{indent}# 埋め込み画面（別のサイト）の中へ切り替える frame={json.dumps(path)} host={host}",
@@ -2430,7 +2430,7 @@ def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
         f"{ii[2]}SET FrameHosts TO FindObj['value']['hosts']",
         f"{ii[2]}SET FrameCnt TO FindObj['value']['n']",
         f"{ii[2]}IF FindObj['value']['ok'] = True THEN",
-        f"{ii[3]}SET FrameElId TO FindObj['value']['el']['{W3C_ELEMENT}']",
+        f"{ii[3]}SET FrameFi TO FindObj['value']['fi']",
         f"{ii[3]}{el_body}",
         _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[3]),
         f"{ii[3]}IF FrameStatus = 200 THEN",
@@ -2447,7 +2447,7 @@ def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
         f"{ii[3]}IF FindStatus = 200 THEN",
         f"{ii[4]}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
         f"{ii[4]}IF FindObj['value']['ok'] = True THEN",
-        f"{ii[5]}SET FrameElId TO FindObj['value']['el']['{W3C_ELEMENT}']",
+        f"{ii[5]}SET FrameFi TO FindObj['value']['fi']",
         f"{ii[5]}{el_body}",
         _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[5]),
         f"{ii[5]}IF FrameStatus = 200 THEN",
@@ -2469,7 +2469,7 @@ def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
         f"{ii[8]}SET FrameHosts2 TO FindObj['value']['hosts']",
         f"{ii[8]}SET FrameHosts TO $'''%FrameHosts% ／ その中: %FrameHosts2%'''",
         f"{ii[8]}IF FindObj['value']['ok'] = True THEN",
-        f"{ii[9]}SET FrameElId TO FindObj['value']['el']['{W3C_ELEMENT}']",
+        f"{ii[9]}SET FrameFi TO FindObj['value']['fi']",
         f"{ii[9]}{el_body}",
         _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[9]),
         f"{ii[9]}IF FrameStatus = 200 THEN",
@@ -2491,7 +2491,7 @@ def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
         f"{indent}END",
         f"{indent}IF FrameOk = False THEN",
         f"{ii[1]}SET RowError TO $'''埋め込み画面（{host}）に切り替えられませんでした"
-        "（この画面の埋め込み画面: %FrameHosts%）'''",
+        "（この画面の埋め込み画面: %FrameHosts%／応答 %FindStatus% %FrameStatus%）'''",
         f"{indent}END",
     ]
 

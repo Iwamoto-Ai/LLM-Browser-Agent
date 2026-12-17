@@ -309,28 +309,31 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   check(r.ok && hit.join() === "tab", "text/ で部品の中のタブを押せない: " + JSON.stringify(r) + " " + hit.join());
 }
 {
-  // 埋め込み画面をサイト名で探す：部品の中の iframe も見つけ、見えているものを優先する
+  // 埋め込み画面をサイト名で探す：見えているものを優先し、切り替えに使う window.frames の番号（fi）を返す。
+  // 部品の中の iframe も数える（jsdom は部品の中の iframe を window.frames に入れないので、番号は外のものだけ確かめる）
   const dom = new JSDOM('<body><iframe id="hid" src="about:blank#app.box.com/old" style="display:none"></iframe>' +
-                        '<iframe id="vf" src="about:blank#force.com"></iframe><div id="host"></div></body>',
+                        '<iframe id="vf" src="about:blank#force.com"></iframe>' +
+                        '<iframe id="box" src="about:blank#app.box.com/embed"></iframe><div id="host"></div></body>',
                         { runScripts: "outside-only" });
   const w = dom.window, d = w.document;
   w.Element.prototype.getClientRects = function () {
     return this.style && this.style.display === "none" ? [] : [{ width: 1, height: 1 }];
   };
   const sr = d.getElementById("host").attachShadow({ mode: "open" });
-  sr.innerHTML = '<iframe id="box" src="about:blank#app.box.com/embed"></iframe>';
+  sr.innerHTML = '<iframe id="inner" src="about:blank#example.org"></iframe>';
   const find = w.eval("(function () { return function () { " + P.FRAME_FIND_JS + " }; })()");
   let r = find("app.box.com");
-  check(r.ok && r.el.id === "box", "部品の中の見えている iframe を選ばない: " + (r.el && r.el.id));
-  check(r.n === 3, "埋め込み画面の数が違う: " + r.n);
+  check(r.ok && r.fi === 2, "見えている Box の iframe の番号でない: " + JSON.stringify(r));
+  check(r.n === 4, "埋め込み画面の数が違う（部品の中も数える）: " + r.n);
+  check(r.el === undefined, "要素そのものは返さない");
   r = find("example.com");
-  check(!r.ok && r.n === 3, "無いサイト名なのに iframe を返した");
+  check(!r.ok && r.fi === -1 && r.n === 4, "無いサイト名なのに iframe を返した");
   // 番号で取るとき（src に無いとき、1 つずつ入って確かめる）は、見えているものが先
   r = find("example.com", 0);
-  check(r.ok && r.el.id === "vf", "番号 0 が見えている最初の iframe でない: " + (r.el && r.el.id));
-  r = find("example.com", 2);
-  check(r.ok && r.el.id === "hid", "隠れた iframe が最後に来ない: " + (r.el && r.el.id));
-  check(!find("example.com", 3).ok, "数を超えた番号で iframe を返した");
+  check(r.ok && r.fi === 1, "番号 0 が見えている最初の iframe でない: " + JSON.stringify(r));
+  r = find("example.com", 3);
+  check(r.ok && r.fi === 0, "隠れた iframe が最後に来ない: " + JSON.stringify(r));
+  check(!find("example.com", 4).ok, "数を超えた番号で iframe を返した");
 }
 {
   // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ

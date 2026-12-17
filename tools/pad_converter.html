@@ -2529,12 +2529,13 @@ var FRAME_FIND_JS =
   "for (var q = 0; q < list.length; q++) { var hn = ``; " +
   "try { hn = new URL(list[q].src, location.href).hostname; } catch (e) { hn = ``; } " +
   "if (hn && hs.indexOf(hn) < 0) { hs.push(hn); } } " +
-  "var res = { ok: false, n: list.length, hosts: hs.join(` `) }; " +
-  "if (idx >= 0) { if (idx < list.length) { res.ok = true; res.el = list[idx]; } return res; } " +
+  "var res = { ok: false, n: list.length, fi: -1, hosts: hs.join(` `) }; " +
+  "function pick(f) { for (var w = 0; w < window.length; w++) { " +
+  "if (window[w] === f.contentWindow) { res.fi = w; res.ok = true; return res; } } return res; } " +
+  "if (idx >= 0) { return idx < list.length ? pick(list[idx]) : res; } " +
   "for (var p = 0; p < list.length; p++) { " +
-  "if (String(list[p].src || ``).indexOf(h) >= 0) { res.ok = true; res.el = list[p]; return res; } } " +
+  "if (String(list[p].src || ``).indexOf(h) >= 0) { pick(list[p]); if (res.ok) { return res; } } } " +
   "return res;";
-var W3C_ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 
 // 埋め込み画面のサイト名（_frame_host と同じ）
 function frameHost(st) {
@@ -2574,7 +2575,7 @@ function robinFrameIn(path, indent, host) {
 function robinFrameInHost(path, indent, host) {
   var ii = [];
   for (var k = 0; k < 12; k++) { ii.push(indent + new Array(k + 1).join("    ")); }
-  var elBody = "SET FrameBody TO $'''{\"id\": {\"" + W3C_ELEMENT + "\": \"%FrameElId%\"}}'''";
+  var elBody = "SET FrameBody TO $'''{\"id\": %FrameFi%}'''";
   var topBody = "SET FrameBody TO $'''{\"id\": null}'''";
   return [
     indent + "# 埋め込み画面（別のサイト）の中へ切り替える frame=" + JSON.stringify(path).split(",").join(", ") + " host=" + host,
@@ -2591,7 +2592,7 @@ function robinFrameInHost(path, indent, host) {
     ii[2] + "SET FrameHosts TO FindObj['value']['hosts']",
     ii[2] + "SET FrameCnt TO FindObj['value']['n']",
     ii[2] + "IF FindObj['value']['ok'] = True THEN",
-    ii[3] + "SET FrameElId TO FindObj['value']['el']['" + W3C_ELEMENT + "']",
+    ii[3] + "SET FrameFi TO FindObj['value']['fi']",
     ii[3] + elBody,
     web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[3]),
     ii[3] + "IF FrameStatus = 200 THEN",
@@ -2608,7 +2609,7 @@ function robinFrameInHost(path, indent, host) {
     ii[3] + "IF FindStatus = 200 THEN",
     ii[4] + "Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
     ii[4] + "IF FindObj['value']['ok'] = True THEN",
-    ii[5] + "SET FrameElId TO FindObj['value']['el']['" + W3C_ELEMENT + "']",
+    ii[5] + "SET FrameFi TO FindObj['value']['fi']",
     ii[5] + elBody,
     web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[5]),
     ii[5] + "IF FrameStatus = 200 THEN",
@@ -2630,7 +2631,7 @@ function robinFrameInHost(path, indent, host) {
     ii[8] + "SET FrameHosts2 TO FindObj['value']['hosts']",
     ii[8] + "SET FrameHosts TO $'''%FrameHosts% ／ その中: %FrameHosts2%'''",
     ii[8] + "IF FindObj['value']['ok'] = True THEN",
-    ii[9] + "SET FrameElId TO FindObj['value']['el']['" + W3C_ELEMENT + "']",
+    ii[9] + "SET FrameFi TO FindObj['value']['fi']",
     ii[9] + elBody,
     web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[9]),
     ii[9] + "IF FrameStatus = 200 THEN",
@@ -2652,7 +2653,7 @@ function robinFrameInHost(path, indent, host) {
     indent + "END",
     indent + "IF FrameOk = False THEN",
     ii[1] + "SET RowError TO $'''埋め込み画面（" + host + "）に切り替えられませんでした" +
-      "（この画面の埋め込み画面: %FrameHosts%）'''",
+      "（この画面の埋め込み画面: %FrameHosts%／応答 %FindStatus% %FrameStatus%）'''",
     indent + "END"
   ];
 }

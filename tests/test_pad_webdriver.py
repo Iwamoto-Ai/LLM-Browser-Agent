@@ -2052,7 +2052,7 @@ def test_press_key_and_cross_site_frame(tmp_path):
     js = "".join(ln.split("$'''", 1)[1][:-3].replace("%FrameFindJs%", "", 1)
                  for ln in lines if ln.startswith("SET FrameFindJs TO"))
     assert js == pad.FRAME_FIND_JS and all(len(ln) < 140 for ln in lines if ln.startswith("SET FrameFindJs"))
-    assert "SET FrameElId TO FindObj['value']['el']['element-6066-11e4-a52e-4f735466cecf']" in lines
+    assert "SET FrameFi TO FindObj['value']['fi']" in lines and "SET FrameBody TO $'''{\"id\": %FrameFi%}'''" in lines
     assert not any(ln.startswith("SET FrameBody TO") and '"id": 0' in ln for ln in lines[fi:fi + 25])
     cap = next(i for i, ln in enumerate(lines) if ln.startswith("# 画面に出た値を読み取って、結果 CSV の「商談名」"))
     back = [i for i, ln in enumerate(lines) if ln == "# 埋め込み画面から元の画面へ戻る"]
