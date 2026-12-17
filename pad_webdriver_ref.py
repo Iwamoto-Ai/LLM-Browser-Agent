@@ -227,11 +227,22 @@ function findIn(doc, sel) {
     }
     if (sel.indexOf(`row/`) === 0) {
       var key = sel.slice(4).trim();
+      var scope = ``;
+      var at = key.indexOf(`@@`);
+      if (at >= 0) { scope = key.slice(at + 2).trim(); key = key.slice(0, at).trim(); }
       if (!key) { return null; }
+      var heads = scope ? doc.querySelectorAll(`h1, h2, h3, h4, [role=heading]`) : [];
       var rows = doc.querySelectorAll(`tr`);
       for (var r = 0; r < rows.length; r++) {
         var txt = (rows[r].innerText || ``) + (rows[r].textContent || ``);
         if (txt.indexOf(key) < 0) { continue; }
+        if (scope) {
+          var near = null;
+          for (var h = 0; h < heads.length; h++) {
+            if (heads[h].compareDocumentPosition(rows[r]) & 4) { near = heads[h]; }
+          }
+          if (!near || (near.textContent || ``).indexOf(scope) < 0) { continue; }
+        }
         var hit = rows[r].querySelector(`a[href], button, input[type=image]`);
         if (!hit) { hit = rows[r].querySelector(`a, img`); }
         if (hit) { return hit; }

@@ -235,6 +235,29 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   check(!r.ok && hit.length === 0, "row/ の値が空なのに行を拾った: " + JSON.stringify(r));
 }
 {
+  // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ
+  const dom = new JSDOM('<body>' +
+    '<h2>商談</h2><table><tr><td><a id="s" href="#">商談A</a></td><td>PM-1</td></tr></table>' +
+    '<h2>受発注管理</h2><table><tr><td><a id="o2" href="#">受発注B</a></td><td>PM-2</td></tr>' +
+    '<tr><td><a id="o1" href="#">受発注A</a></td><td>PM-1</td></tr></table>' +
+    '<h2>見積</h2><table><tr><td><a id="q" href="#">見積A</a></td><td>PM-1</td></tr></table></body>',
+    { runScripts: "outside-only" });
+  const w = dom.window, d = w.document;
+  let hit = [];
+  for (const a of d.querySelectorAll("a")) {
+    a.addEventListener("click", (e) => { hit.push(e.currentTarget.id); e.preventDefault(); });
+  }
+  const fn = w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  let r = fn(["row/PM-1@@受発注管理"], "click", "");
+  check(r.ok && hit.join() === "o1", "見出しで絞った行を押さなかった: " + JSON.stringify(r) + " " + hit.join());
+  hit = [];
+  r = fn(["row/PM-1"], "click", "");
+  check(r.ok && hit.join() === "s", "見出しなしは最初の行のはず: " + hit.join());
+  hit = [];
+  r = fn(["row/PM-1@@請求"], "click", "");
+  check(!r.ok && hit.length === 0, "無い見出しなのに押した: " + JSON.stringify(r));
+}
+{
   // 入力のあとフォーカスを外す
   const body = '<input id="f"><input id="g">';
   const on = runAct(body, ["#f"], "fill", "abc");
