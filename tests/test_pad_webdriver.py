@@ -2042,6 +2042,10 @@ def test_press_key_and_cross_site_frame(tmp_path):
     assert any(ln.startswith("SET HrefBody TO") and "location.href.indexOf(arguments[0])" in ln for ln in lines)
     ng = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET RowError TO $'''埋め込み画面（app.box.com）"))
     assert "%FrameHosts%" in lines[ng] and lines[ng + 2] == "IF RowError <> $'''''' THEN"
+    # 入った埋め込み画面の中にさらに埋め込まれた Box も探す
+    nest = lines.index("# この中にさらに埋め込まれていることがある（Salesforce の画面の中の Box など）")
+    assert lines[nest + 1] == "IF FrameOk = False THEN" and lines[nest + 2].startswith("SET FindBody TO")
+    assert any(ln == "SET FrameHosts TO $'''%FrameHosts% ／ その中: %FrameHosts2%'''" for ln in lines)
     # サイト名で iframe を探し、見つけた要素へ切り替える（番号だと前に開いた画面の iframe に入ることがある）
     fb = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET FindBody TO"))
     assert lines[fb] == "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"app.box.com\", -1]}'''"

@@ -2573,7 +2573,7 @@ function robinFrameIn(path, indent, host) {
 // サイト名で埋め込み画面を探して中へ切り替える（_robin_frame_in_host と同じ）
 function robinFrameInHost(path, indent, host) {
   var ii = [];
-  for (var k = 0; k < 9; k++) { ii.push(indent + new Array(k + 1).join("    ")); }
+  for (var k = 0; k < 12; k++) { ii.push(indent + new Array(k + 1).join("    ")); }
   var elBody = "SET FrameBody TO $'''{\"id\": {\"" + W3C_ELEMENT + "\": \"%FrameElId%\"}}'''";
   var topBody = "SET FrameBody TO $'''{\"id\": null}'''";
   return [
@@ -2619,6 +2619,24 @@ function robinFrameInHost(path, indent, host) {
     ii[7] + "Variables.ConvertJsonToCustomObject Json: HrefResp CustomObject=> HrefObj",
     ii[7] + "IF HrefObj['value'] = True THEN",
     ii[8] + "SET FrameOk TO True",
+    ii[7] + "END",
+    ii[6] + "END",
+    ii[6] + "# この中にさらに埋め込まれていることがある（Salesforce の画面の中の Box など）",
+    ii[6] + "IF FrameOk = False THEN",
+    ii[7] + "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"" + host + "\", -1]}'''",
+    web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[7]),
+    ii[7] + "IF FindStatus = 200 THEN",
+    ii[8] + "Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+    ii[8] + "SET FrameHosts2 TO FindObj['value']['hosts']",
+    ii[8] + "SET FrameHosts TO $'''%FrameHosts% ／ その中: %FrameHosts2%'''",
+    ii[8] + "IF FindObj['value']['ok'] = True THEN",
+    ii[9] + "SET FrameElId TO FindObj['value']['el']['" + W3C_ELEMENT + "']",
+    ii[9] + elBody,
+    web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[9]),
+    ii[9] + "IF FrameStatus = 200 THEN",
+    ii[10] + "SET FrameOk TO True",
+    ii[9] + "END",
+    ii[8] + "END",
     ii[7] + "END",
     ii[6] + "END",
     ii[5] + "END",

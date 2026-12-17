@@ -2412,7 +2412,7 @@ def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
     2. 無ければ（src が Salesforce の URL で、そこから Box へ移る作りなど）、
        見えている iframe から順に中へ入り、今のアドレスにサイト名を含むかを確かめる。
     切り替えられなければ、その画面にある埋め込み画面のサイト名を添えて失敗にする。"""
-    ii = [indent + "    " * k for k in range(9)]
+    ii = [indent + "    " * k for k in range(12)]
     el_body = f"SET FrameBody TO $'''{{\"id\": {{\"{W3C_ELEMENT}\": \"%FrameElId%\"}}}}'''"
     top_body = "SET FrameBody TO $'''{\"id\": null}'''"
     return [
@@ -2458,6 +2458,24 @@ def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
         f"{ii[7]}Variables.ConvertJsonToCustomObject Json: HrefResp CustomObject=> HrefObj",
         f"{ii[7]}IF HrefObj['value'] = True THEN",
         f"{ii[8]}SET FrameOk TO True",
+        f"{ii[7]}END",
+        f"{ii[6]}END",
+        f"{ii[6]}# この中にさらに埋め込まれていることがある（Salesforce の画面の中の Box など）",
+        f"{ii[6]}IF FrameOk = False THEN",
+        f"{ii[7]}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\", -1]}}'''",
+        _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[7]),
+        f"{ii[7]}IF FindStatus = 200 THEN",
+        f"{ii[8]}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+        f"{ii[8]}SET FrameHosts2 TO FindObj['value']['hosts']",
+        f"{ii[8]}SET FrameHosts TO $'''%FrameHosts% ／ その中: %FrameHosts2%'''",
+        f"{ii[8]}IF FindObj['value']['ok'] = True THEN",
+        f"{ii[9]}SET FrameElId TO FindObj['value']['el']['{W3C_ELEMENT}']",
+        f"{ii[9]}{el_body}",
+        _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[9]),
+        f"{ii[9]}IF FrameStatus = 200 THEN",
+        f"{ii[10]}SET FrameOk TO True",
+        f"{ii[9]}END",
+        f"{ii[8]}END",
         f"{ii[7]}END",
         f"{ii[6]}END",
         f"{ii[5]}END",
