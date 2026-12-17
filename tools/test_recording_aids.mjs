@@ -328,6 +328,28 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   check(r.n === 4 && r.hosts === "app.box.com example.org", "数かサイト名の一覧が違う: " + JSON.stringify(r));
   r = find("none.example");
   check(!r.ok && r.url === undefined && r.n === 4, "無いサイト名なのにアドレスを返した: " + JSON.stringify(r));
+  // 中身を読めない埋め込み画面（src は Salesforce で、中で Box へ移る）は、ブラウザーの管理情報
+  // （CDP の Target.getTargets の応答）から Box の画面のアドレスを取る
+  const cdp = { value: { targetInfos: [
+    { type: "page", url: "https://edi.example.com/lightning/r/x" },
+    { type: "iframe", url: "https://edi.example.com/lightning/cmp/x" },
+    { type: "iframe", url: "https://app.box.com/embed/s/zzz" }] } };
+  r = find("box.com", cdp);
+  check(r.ok && r.url === "https://app.box.com/embed/s/zzz", "管理情報から Box のアドレスを取らない: " + JSON.stringify(r));
+  r = find("none.example", cdp);
+  check(!r.ok && r.hosts.indexOf(" / iframe: edi.example.com app.box.com") >= 0, "管理情報のサイト名が理由に出ない: " + r.hosts);
+  // Box の画面が複数（前に開いたレコードのタブなど）あるときは、今のレコードの ID を含むものだけを選ぶ。
+  // 決められなければ失敗にする（別の商談のフォルダ名を取らないため）
+  const two = { value: { targetInfos: [
+    { type: "iframe", url: "https://app.box.com/embed/s/old?rid=a0H000000000002AAA" },
+    { type: "iframe", url: "https://app.box.com/embed/s/new?rid=a0H000000000001AAA" }] } };
+  r = find("box.com", two);
+  check(!r.ok && r.hosts.indexOf("2 個") >= 0, "Box の画面が 2 つあるのに 1 つに決めた: " + JSON.stringify(r));
+  const dom2 = new JSDOM("<body></body>", { runScripts: "outside-only",
+    url: "https://edi.example.com/lightning/r/BOrderManagement__c/a0H000000000001AAA/view" });
+  const find2 = dom2.window.eval("(function () { return function () { " + P.FRAME_FIND_JS + " }; })()");
+  r = find2("box.com", two);
+  check(r.ok && r.url.indexOf("/new?") >= 0, "今のレコードの ID を含む Box の画面を選ばない: " + JSON.stringify(r));
 }
 {
   // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ

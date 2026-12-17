@@ -2379,11 +2379,22 @@ FRAME_FIND_JS = (
     "var es = r.querySelectorAll(`*`); "
     "for (var j = 0; j < es.length; j++) { if (es[j].shadowRoot) { walk(es[j].shadowRoot); } } } "
     "walk(document); "
+    "var cdp = arguments[1], th = [], hits = []; "
+    "if (cdp && cdp.value && cdp.value.targetInfos) { var ti = cdp.value.targetInfos; "
+    "for (var t = 0; t < ti.length; t++) { if (ti[t].type !== `iframe`) { continue; } "
+    "var tu = String(ti[t].url || ``), thn = ``; try { thn = new URL(tu).hostname; } catch (e) { thn = ``; } "
+    "if (thn && th.indexOf(thn) < 0) { th.push(thn); } "
+    "if (tu.indexOf(`http`) === 0 && tu.indexOf(h) >= 0) { hits.push(tu); } } "
+    "var pp = location.pathname.split(`/`), ri = pp.indexOf(`r`), rid = ri >= 0 ? (pp[ri + 2] || ``) : ``; "
+    "var mine = []; for (var m = 0; m < hits.length; m++) { if (rid && hits[m].indexOf(rid) >= 0) { mine.push(hits[m]); } } "
+    "if (hits.length === 1) { return { ok: true, url: hits[0], n: ti.length, hosts: th.join(` `) }; } "
+    "if (mine.length === 1) { return { ok: true, url: mine[0], n: ti.length, hosts: th.join(` `) }; } "
+    "if (hits.length > 1) { return { ok: false, n: ti.length, hosts: h + ` の画面が ` + hits.length + ` 個あり、どれか決められません` }; } } "
     "var list = vis.concat(hid), hs = []; "
     "for (var q = 0; q < list.length; q++) { var hn = ``; "
     "try { hn = new URL(list[q].src, location.href).hostname; } catch (e) { hn = ``; } "
     "if (hn && hs.indexOf(hn) < 0) { hs.push(hn); } } "
-    "var res = { ok: false, n: list.length, hosts: hs.join(` `) }; "
+    "var res = { ok: false, n: list.length, hosts: hs.join(` `) + (th.length ? ` / iframe: ` + th.join(` `) : ``) }; "
     "for (var p = 0; p < list.length; p++) { var u = String(list[p].src || ``); "
     "if (u.indexOf(`http`) === 0 && u.indexOf(h) >= 0) { res.ok = true; res.url = u; return res; } } "
     "return res;")
@@ -2444,7 +2455,13 @@ def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
         f"{indent}SET FrameHosts TO $''''''",
         f"{indent}SET FrameStatus TO 0",
         f"{indent}LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
-        f"{i2}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\"]}}'''",
+        f"{i2}# 別のサイトの埋め込み画面（Box）のアドレスは、ブラウザーの管理情報（CDP の Target.getTargets）から取る",
+        f"{i2}SET CdpTgtBody TO $'''{{\"cmd\": \"Target.getTargets\", \"params\": {{}}}}'''",
+        _web("CdpUrl", "Post", "CdpTgtBody", "CdpTgtResp", "CdpTgtStatus", i2),
+        f"{i2}IF CdpTgtStatus <> 200 THEN",
+        f"{i3}SET CdpTgtResp TO $'''null'''",
+        f"{i2}END",
+        f"{i2}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\", %CdpTgtResp%]}}'''",
         _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", i2),
         f"{i2}IF FindStatus = 200 THEN",
         f"{i3}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",

@@ -786,6 +786,10 @@ Salesforce の「資料」タブの Box は、Salesforce の埋め込み画面�
 WebDriver では中へ切り替えられない（応答 404）ため。録画から変換するときは、録画の
 `target`（埋め込み画面の URL）のサイト名が自動で入る。開いたアドレスはログに書かない
 （Box のアドレスにはログイン用の文字が入っていることがある）。
+Salesforce の Box は、`src` が Salesforce のアドレスで、中で Box へ移る作りのため、ページの
+JavaScript からは Box のアドレスが見えない。そこでブラウザーの管理情報（CDP の `Target.getTargets`）
+から、Box の画面（種類 iframe）のアドレスを取る。Box の画面が複数あるとき（前に開いたレコードの
+タブなど）は、今のレコードの ID を含むものだけを選び、決められなければ失敗にする。
 
 **`change` の `typeKeys`（キー入力として打ち込む）** … `"typeKeys": true` を付けると、値を
 JavaScript で入れずに、入力欄へフォーカスして中身を選んでから、WebDriver の `/actions` で
