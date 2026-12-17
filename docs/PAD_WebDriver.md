@@ -771,6 +771,25 @@ Robin の冒頭（`SET BaseDir`・`SET ShareRoot` など）に書き込まれる
 | `setViewport` | ウィンドウサイズ | `{"type": "setViewport", "width": 1366, "height": 900}` |
 | `screenshot` | **エビデンスを保存する** | `{"type": "screenshot", "name": "受諾完了"}` |
 | `assertText` | 画面に文字があるか確認 | `{"type": "assertText", "text": "発行しました"}` |
+| `press` | キーを押す（Enter・Tab・Escape） | `{"type": "press", "key": "Enter", "selectors": [["aria/検索..."]]}` |
+
+**`press`（キーを押す）** … 録画の Enter・Tab・Esc は、この手順になる（ほかのキーは捨てる）。
+直前の入力・クリックの目印が付き、先にその要素を押して入力の場所を決めてから、WebDriver の
+「操作の並び」（`/actions`）で本物のキー入力として送る。画面の中で作った偽のキー入力は、
+Salesforce の検索窓などが受け付けないことがあるため。今は loop の中だけで使える。
+
+**別のサイトの埋め込み画面（Box など）** … Salesforce の「資料」タブの Box のように、別のサイトの
+画面が埋め込まれているとき、その中はページの外の JavaScript からは読めない（ブラウザーの決まり）。
+録画の `target` が埋め込み画面の URL になっている手順には、変換器が `"crossFrame": true` を付ける。
+変換すると、その手順の前に WebDriver で埋め込み画面の中へ切り替え（遅れて出るので、切り替えられるまで
+最大「要素が見つかるまで待つ」の秒数待つ）、終わったら元の画面へ戻る。1 件ごとに、いちばん外の画面から始める。
+切り替える先は録画のフレーム番号（`"frame": [0]` なら、ページの中の 1 つ目の埋め込み画面）。
+今は loop の中だけで使える。
+
+```json
+{"type": "capture", "name": "商談名", "selectors": [["[data-testid=item-list-breadcrumb-list] h1"]],
+ "frame": [0], "crossFrame": true}
+```
 
 **押してから出るまで時間がかかる画面**では、`timeout` を付ける。
 
@@ -2224,6 +2243,7 @@ PM9000000002,900000000002
 | `setViewport` | ○ | − | − | − |
 | `screenshot` | − | ○ | − | − |
 | `assertText` | − | ○ | − | − |
+| `press` | − | ○ | − | − |
 | `download` | − | ○ | − | − |
 | `capture` | − | ○ | − | − |
 

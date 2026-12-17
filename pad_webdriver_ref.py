@@ -2145,6 +2145,85 @@ def _robin_act_retry(indent: str) -> list:
     ]
 
 
+# キーの操作（press）。WebDriver の「操作の並び」（/actions）で、本物のキー入力として送る。
+# 画面の中で作った偽のキー入力（JavaScript の KeyboardEvent）は、Salesforce の検索窓などが
+# 受け付けないことがあるため。値は W3C の決まりのキー番号（Enter は U+E007）
+PRESS_KEYS = {"Enter": "\\\\uE007", "Tab": "\\\\uE004", "Escape": "\\\\uE00C"}
+
+
+def _robin_press(st: dict, indent: str, step_no: int, cols: list) -> list:
+    """キーを押す。目印があれば先にその要素を押して入力の場所を決めてから送る。"""
+    key = str(st.get("key", "Enter"))
+    code = PRESS_KEYS.get(key, PRESS_KEYS["Enter"])
+    cands = _candidates(st)
+    out = [f"{indent}# {key} キーを押す（キーボードの操作として送る）"]
+    if cands:
+        out += _robin_act(cands, "click", "", indent, f"press {cands[0]}", step_no, cols)
+        out += [f"{indent}IF RowError = {_robin_str('')} THEN"]
+        body_ind = indent + "    "
+    else:
+        body_ind = indent
+    body = ('{"actions": [{"type": "key", "id": "kb", "actions": '
+            '[{"type": "keyDown", "value": "' + code + '"}, {"type": "keyUp", "value": "' + code + '"}]}]}')
+    out += [f"{body_ind}SET KeyBody TO $'''{body}'''",
+            _web("ActionsUrl", "Post", "KeyBody", "KeyResp", "KeyStatus", body_ind),
+            f"{body_ind}IF KeyStatus <> 200 THEN",
+            f"{body_ind}    SET RowError TO $'''ステップ{step_no}（{key} キー）で WebDriver が"
+            "エラーを返しました（HTTP %KeyStatus%）'''",
+            f"{body_ind}END"]
+    if cands:
+        out.append(f"{indent}END")
+    return out
+
+
+def _xframe_of(st: dict):
+    """別のサイトの埋め込み画面（Box など）の中の操作なら、録画のフレーム番号の並び。
+
+    録画で target が "main" 以外（埋め込み画面の URL）になっているステップに、
+    変換器が crossFrame を付ける。別のサイトの画面は、ページの外の JavaScript からは
+    読めない（ブラウザーの決まり）ので、WebDriver で画面の中へ切り替えてから操作する。"""
+    f = st.get("frame")
+    if st.get("crossFrame") and isinstance(f, list) and f and \
+            all(isinstance(x, int) and not isinstance(x, bool) for x in f):
+        return f
+    return None
+
+
+def _robin_frame_top(indent: str) -> list:
+    """埋め込み画面から、いちばん外の画面へ戻る。"""
+    return [f"{indent}# 埋め込み画面から元の画面へ戻る",
+            f"{indent}SET FrameBody TO $'''{{\"id\": null}}'''",
+            _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", indent)]
+
+
+def _robin_frame_in(path: list, indent: str) -> list:
+    """埋め込み画面（別のサイト）の中へ切り替える。遅れて出るので、切り替えられるまで待つ（最大 StepWait 秒）。"""
+    i2, i3 = indent + "    ", indent + "        "
+    out = [f"{indent}# 埋め込み画面（別のサイト）の中へ切り替える frame={json.dumps(path)}",
+           f"{indent}SET FrameOk TO False",
+           f"{indent}SET FrameWaited TO 0",
+           f"{indent}LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
+           f"{i2}SET FrameBody TO $'''{{\"id\": null}}'''",
+           _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", i2)]
+    for n, idx in enumerate(path):
+        cond = "" if n == 0 else f"{i2}IF FrameStatus = 200 THEN"
+        ind = i2 if n == 0 else i3
+        if cond:
+            out.append(cond)
+        out += [f"{ind}SET FrameBody TO $'''{{\"id\": {int(idx)}}}'''",
+                _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ind)]
+        if cond:
+            out.append(f"{i2}END")
+    out += [f"{i2}IF FrameStatus = 200 THEN",
+            f"{i2}    SET FrameOk TO True",
+            f"{i2}ELSE",
+            f"{i2}    WAIT 1",
+            f"{i2}    SET FrameWaited TO FrameWaited + 1",
+            f"{i2}END",
+            f"{indent}END"]
+    return out
+
+
 def _robin_act_best_effort(cands: list, action: str, value: str, indent: str,
                            note: str, cols: list) -> list:
     """復帰処理や後片付け用。成否を判定せず、通るところまで進める。"""
@@ -2590,12 +2669,35 @@ def parse_robin(text: str):
     l1 = find(lambda ln: ln == "# ここまで来たら成功", l0)
     loop = []
     pend, extra = None, {}
+    xf_cur = None
+
+    def push(st):
+        """埋め込み画面（別のサイト）の中の操作なら、フレームの番号と crossFrame を戻す。"""
+        if xf_cur is not None and st.get("type") not in ("comment", "screenshot"):
+            st["frame"] = list(xf_cur)
+            st["crossFrame"] = True
+        loop.append(st)
     for i in range(l0 + 1 if l0 >= 0 else len(lines), l1 if l1 >= 0 else len(lines)):
         ln = lines[i]
-        if ln.startswith("# 💬 "):
-            loop.append({"type": "comment", "text": unvar(ln[len("# 💬 "):])})
+        if ln.startswith("# 埋め込み画面（別のサイト）の中へ切り替える frame="):
+            try:
+                xf_cur = json.loads(ln.split("frame=", 1)[1])
+            except ValueError:
+                xf_cur = None
+        elif ln == "# 埋め込み画面から元の画面へ戻る":
+            xf_cur = None
+        elif re.match(r"^# (Enter|Tab|Escape) キーを押す", ln):
+            pend, extra = "press", {"key": ln[2:].split(" ", 1)[0]}
+        elif ln.startswith("SET KeyBody TO $" + _Q3) and pend == "press":
+            st = {"type": "press", "key": extra.get("key", "Enter")}
+            if extra.get("selectors"):
+                st["selectors"] = extra["selectors"]
+            push(st)
+            pend, extra = None, {}
+        elif ln.startswith("# 💬 "):
+            push({"type": "comment", "text": unvar(ln[len("# 💬 "):])})
         elif ln.startswith("# エビデンス保存"):
-            loop.append({"type": "screenshot"})
+            push({"type": "screenshot"})
         elif ln.startswith("# 一覧に検索欄が無い画面で"):
             pend, extra = "scrollFind", {}
         elif ln.startswith("# 画面に出た値を読み取って、結果 CSV の「"):
@@ -2622,9 +2724,13 @@ def parse_robin(text: str):
             if a is None:
                 continue
             cands, act, val = a[0], a[1], a[2]
+            if pend == "press":
+                if act == "click":
+                    extra["selectors"] = sels(cands)
+                continue
             if pend == "scrollFind":
                 if act == "exists":
-                    loop.append({"type": "scrollFind", "text": unvar(val),
+                    push({"type": "scrollFind", "text": unvar(val),
                                  "tries": extra.get("tries", 20)})
                     pend, extra = None, {}
                 continue
@@ -2637,21 +2743,21 @@ def parse_robin(text: str):
                 if act in ("after", "afterDigits"):
                     st["key"] = unvar(val)
                 st["name"] = extra.get("name", "取得値")
-                loop.append(framed(st, a))
+                push(framed(st, a))
             elif pend == "download":
                 st = {"type": "download", "selectors": sels(cands)}
                 if act == "saveLink":
                     st["saveLink"] = True
-                loop.append(framed(st, a))
+                push(framed(st, a))
             elif pend == "assertText":
                 st = {"type": "assertText", "text": unvar(val)}
                 if extra.get("timeout"):
                     st["timeout"] = extra["timeout"]
-                loop.append(st)
+                push(st)
             elif act == "fill":
-                loop.append(framed({"type": "change", "value": unvar(val), "selectors": sels(cands)}, a))
+                push(framed({"type": "change", "value": unvar(val), "selectors": sels(cands)}, a))
             elif act == "click":
-                loop.append(framed({"type": "click", "selectors": sels(cands)}, a))
+                push(framed({"type": "click", "selectors": sels(cands)}, a))
             else:
                 notes.append(f"読めない操作を飛ばしました: {act}")
             pend, extra = None, {}
@@ -3160,6 +3266,8 @@ def _step_label(st: dict) -> str:
                 + (f"（確かめる {chk['cells']}）" if chk else ""))
     if t == "screenshot":
         return "エビデンス"
+    if t == "press":
+        return f"{st.get('key', 'Enter')} キー"
     if t == "comment":
         return f"コメント「{st.get('text', '')}」"
     return t
@@ -3517,6 +3625,9 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     # ダウンロードだけで画面を撮らないフローは、エビデンスの列に落ちてきたファイルの場所を入れる
     dl_only = (any(s.get("type") == "download" for s in loop_steps)
                and not any(s.get("type") == "screenshot" for s in loop_steps))
+    # 別のサイトの埋め込み画面の中の操作・キーの操作があるか（要る命令の URL だけを用意する）
+    uses_xframe = any(_xframe_of(s) for s in loop_steps)
+    uses_press = any(s.get("type") == "press" for s in loop_steps)
 
     # 起点へ戻る URL（recover が空のときのフォールバックに使う）
     start_url = ""
@@ -4028,6 +4139,12 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A("SET SessionOk TO True")
     A("# 以降で使い回す URL を組み立てておく（1 行を短く保つため）")
     A("SET ExecUrl TO $'''%DriverUrl%/session/%SessionId%/execute/sync'''")
+    if uses_xframe:
+        A("# 埋め込み画面（別のサイト）の中へ切り替える命令")
+        A("SET FrameUrl TO $'''%DriverUrl%/session/%SessionId%/frame'''")
+    if uses_press:
+        A("# キーの操作を本物のキー入力として送る命令")
+        A("SET ActionsUrl TO $'''%DriverUrl%/session/%SessionId%/actions'''")
     A("SET GoUrl TO $'''%DriverUrl%/session/%SessionId%/url'''")
     A("SET RectUrl TO $'''%DriverUrl%/session/%SessionId%/window/rect'''")
     A("SET ShotUrl TO $'''%DriverUrl%/session/%SessionId%/screenshot'''")
@@ -4387,12 +4504,25 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
       "IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
     A(f"{inner}File.WriteText File: RunMark TextToWrite: $'''実行中,%RowId%''' AppendNewLine: True "
       "IfFileExists: File.IfFileExists.Overwrite Encoding: File.FileEncoding.UTF8")
+    if uses_xframe:
+        # 前の件が埋め込み画面の中で失敗して次へ進んだときのために、いちばん外の画面から始める
+        L.extend(_robin_frame_top(inner))
     A("")
 
     m = 0
+    xf_cur = None
     for st in loop_steps:
-        _GEN["frame"] = _frame_of(st)
         t = st.get("type")
+        if t != "comment":
+            xf = _xframe_of(st)
+            if xf != xf_cur:
+                if xf_cur is not None:
+                    L.extend(_robin_frame_top(inner))
+                if xf is not None:
+                    L.extend(_robin_frame_in(xf, inner))
+                xf_cur = xf
+        # 埋め込み画面の中へ切り替えたあとは、その画面がいちばん外になる
+        _GEN["frame"] = None if xf_cur is not None else _frame_of(st)
         if t == "comment":
             A(f"{inner}# 💬 {_safe_comment(st.get('text', ''), cols)}")
             continue
@@ -4467,6 +4597,16 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
             A(f"{inner}WAIT 1")
             A("")
             continue
+        if t == "press":
+            m += 1
+            L.extend(_robin_press(st, inner, m, cols))
+            L.extend(_robin_fail(inner, _cap_vals))
+            A(f"{inner}WAIT 1")
+            A("")
+            continue
+    if xf_cur is not None:
+        L.extend(_robin_frame_top(inner))
+        A("")
     _GEN["frame"] = None
 
     _ev = "%EvPath%" if dl_only else "%ShotPath%"
@@ -4756,7 +4896,7 @@ def _use_utf8_stdout() -> None:
 # 置いても何も出力されない（起点の確認はループ先頭の要素から自動生成する）。
 SECTION_STEPS = {
     "setup": {"comment", "setViewport", "navigate", "click", "doubleClick", "change"},
-    "loop": {"comment", "screenshot", "assertText", "click", "doubleClick", "change",
+    "loop": {"comment", "screenshot", "assertText", "click", "doubleClick", "change", "press",
              "download", "capture", "scrollFind"},
     "recover": {"comment", "navigate", "click", "doubleClick", "change"},
     "teardown": {"comment", "click", "doubleClick", "change"},

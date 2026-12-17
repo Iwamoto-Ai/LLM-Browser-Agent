@@ -2007,6 +2007,46 @@ def test_evidence_retaken_when_file_missing(tmp_path):
     assert "ShotWarn" not in _robin_no_embed(b, tmp_path)
 
 
+def test_press_key_and_cross_site_frame(tmp_path):
+    """Enter キー（press）は WebDriver の /actions で本物のキー入力として送る（Salesforce の検索窓）。
+    別のサイトの埋め込み画面（Box など。録画の target が埋め込み画面の URL）は、ページの外の
+    JavaScript から読めないので、WebDriver で画面の中へ切り替えてから操作し、元に戻す。"""
+    b = load_recording(_RICH)
+    b["loop"] = [
+        {"type": "change", "value": "{{番号}}", "selectors": [["aria/検索..."]]},
+        {"type": "press", "key": "Enter", "selectors": [["aria/検索..."]]},
+        {"type": "capture", "name": "商談名", "selectors": [["[data-testid=item-list-breadcrumb-list] h1"]],
+         "frame": [0], "crossFrame": True},
+        {"type": "click", "selectors": [["aria/概要"]]},
+    ]
+    out = pad.write_robin(b, r"C:\temp\d.csv", "番号", str(tmp_path / "r.robin.txt"))
+    txt = open(out, encoding="utf-8").read()
+    lines = [ln.strip() for ln in txt.split("\n")]
+    assert "SET ActionsUrl TO $'''%DriverUrl%/session/%SessionId%/actions'''" in lines
+    assert "SET FrameUrl TO $'''%DriverUrl%/session/%SessionId%/frame'''" in lines
+    k = next(i for i, ln in enumerate(lines) if ln.startswith("SET KeyBody TO"))
+    assert '"value": "\\\\uE007"' in lines[k]                   # Robin では \\ が 1 文字の \ になる
+    assert lines[k + 1].startswith("Web.InvokeWebService.InvokeWebService Url: ActionsUrl Method: Web.Method.Post")
+    # 先に入力欄を押して、入力の場所を決めてから送る
+    assert lines[lines.index("# Enter キーを押す（キーボードの操作として送る）") + 2].startswith("SET ActBody")
+    # 埋め込み画面の中へ切り替え（遅れて出るので待つ）→ 読み取り → 元の画面へ戻る
+    fi = lines.index("# 埋め込み画面（別のサイト）の中へ切り替える frame=[0]")
+    assert lines[fi + 3] == "LOOP WHILE FrameOk = False AND FrameWaited < StepWait"
+    cap = next(i for i, ln in enumerate(lines) if ln.startswith("# 画面に出た値を読み取って、結果 CSV の「商談名」"))
+    back = [i for i, ln in enumerate(lines) if ln == "# 埋め込み画面から元の画面へ戻る"]
+    assert fi < cap < back[1] < next(i for i, ln in enumerate(lines) if ln.endswith("click aria/概要"))
+    assert back[0] < fi                                         # 1 件ごとに、いちばん外の画面から始める
+    # 中では JavaScript にフレームを渡さない（切り替えた画面がいちばん外になる）
+    body = next(ln for ln in lines[cap:back[1]] if ln.startswith("SET ActBody"))
+    assert '"args": [["[data-testid=item-list-breadcrumb-list] h1"], "text", ""]' in body
+    assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
+    got, _ = pad.parse_robin(txt.split("\n# ---------- 元のバッチ定義")[0])
+    assert got["loop"] == b["loop"]
+    # 使わないフローには命令の URL も入らない
+    plain = _robin_no_embed(load_recording(_RICH), tmp_path)
+    assert "ActionsUrl" not in plain and "FrameUrl" not in plain
+
+
 def test_share_folder_copy(tmp_path):
     """共有フォルダ（Box Drive・OneDrive など）へのコピー。書き方は実機の Box Drive で確かめた
     （フォルダーが存在する場合・ファイルのコピー）。置けなくても件は成功のまま、理由と列に残す。"""

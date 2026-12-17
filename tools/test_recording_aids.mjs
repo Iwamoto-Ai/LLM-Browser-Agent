@@ -358,8 +358,37 @@ check(out.robin.indexOf("SET StepWait TO 60") >= 0, "StepWait が入っていな
   check(JSON.stringify(rx.columns) === JSON.stringify(["番号", "発注"]), "変換結果の列が違う: " + JSON.stringify(rx.columns));
 }
 
+// Enter キー（press）と、別のサイトの埋め込み画面（録画の target が埋め込み画面の URL）
+{
+  const r = { title: "検索して埋め込み画面を読む", steps: [
+    { type: "navigate", url: "https://example.my.salesforce.com/lightning/page/home" },
+    { type: "change", value: "PM0000000001", target: "main", selectors: [["aria/検索...[role=\"searchbox\"]"], ["#input-251"]] },
+    { type: "keyDown", target: "main", key: "Enter" },
+    { type: "keyUp", target: "main", key: "Enter" },
+    { type: "keyDown", target: "main", key: "Enter" },
+    { type: "keyDown", target: "main", key: "Control" },
+    { type: "click", target: "https://box.example.com/embed/folder/1", frame: [0],
+      selectors: [["[data-testid=item-list-breadcrumb-list] h1"]] },
+    { type: "keyDown", target: "main", key: "Meta" }, { type: "keyDown", target: "main", key: "Shift" },
+    { type: "keyDown", target: "main", key: "s" },
+  ] };
+  const us = P.usableSteps(r);
+  check(us.map((x) => x.type).join(",") === "navigate,change,press,click", "Enter が 1 つの手順にならない: " + us.map((x) => x.type).join(","));
+  check(JSON.stringify(us[2].selectors) === JSON.stringify(us[1].selectors), "Enter に直前の入力の目印が付かない");
+  check(us[3].crossFrame === true && !us[1].crossFrame, "埋め込み画面の手順に crossFrame が付かない");
+  check(JSON.stringify(P.keyShotAfter(r)) === "[3]", "Enter を数えると Win+Shift+S の位置がずれる: " + JSON.stringify(P.keyShotAfter(r)));
+  const as = us.map(() => ({ sec: "loop" }));
+  const b = P.buildBatch(us, as, r.title, {});
+  check(b.loop[2].type === "press" && b.loop[2].key === "Enter", "バッチ定義に Enter が入らない");
+  check(JSON.stringify(b.loop[3].frame) === "[0]" && b.loop[3].crossFrame === true, "バッチ定義にフレームが入らない");
+  const out = P.buildRobin(b, { detailsPath: "C:\\temp\\d.csv", idCol: "番号", outDir: "C:\\temp", browser: "edge",
+    today: { y: 2026, m: 9, d: 1 } });
+  check(out.robin.indexOf("SET ActionsUrl TO") >= 0 && out.robin.indexOf("\\\\uE007") >= 0, "Enter を送る命令が入らない");
+  check(out.robin.indexOf("# 埋め込み画面（別のサイト）の中へ切り替える frame=[0]") >= 0, "埋め込み画面へ切り替えない");
+}
+
 if (errors.length) {
   console.log("NG  録画の下ごしらえ\n  " + errors.join("\n  "));
   process.exit(1);
 }
-console.log("OK  録画の下ごしらえ: 押せる要素の優先 / フォーカス外し / Win+Shift+S / 列の自動割り当て / バッチ定義の埋め込み / Robin の読み解き / Excel の明細 / リンク先を保存 / 合図の出ない入力欄 / 画面が落ち着くまで待つ / フレームと見えない要素 / 隠れたメニュー");
+console.log("OK  録画の下ごしらえ: 押せる要素の優先 / フォーカス外し / Win+Shift+S / 列の自動割り当て / バッチ定義の埋め込み / Robin の読み解き / Excel の明細 / リンク先を保存 / 合図の出ない入力欄 / 画面が落ち着くまで待つ / フレームと見えない要素 / 隠れたメニュー / Enter キーと埋め込み画面");
