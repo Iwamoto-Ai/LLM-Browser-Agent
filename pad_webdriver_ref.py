@@ -2345,17 +2345,23 @@ def _robin_frame_top(indent: str) -> list:
 # 部品の中（shadow DOM）も探し、見えているものを優先する。Robin のリテラルと JSON の
 # 文字列に入れるので、引用符とバックスラッシュは使わない。
 FRAME_FIND_JS = (
-    "var h = arguments[0], all = []; "
+    "var h = arguments[0], idx = arguments[1], all = [], vis = [], hid = []; "
     "function walk(r) { var fs = r.querySelectorAll(`iframe, frame`); "
     "for (var i = 0; i < fs.length; i++) { all.push(fs[i]); } "
     "var es = r.querySelectorAll(`*`); "
     "for (var j = 0; j < es.length; j++) { if (es[j].shadowRoot) { walk(es[j].shadowRoot); } } } "
-    "walk(document); var hit = null; "
+    "walk(document); "
     "for (var k = 0; k < all.length; k++) { var f = all[k]; "
-    "if (String(f.src || ``).indexOf(h) < 0) { continue; } "
-    "if (f.getClientRects().length > 0) { return { ok: true, el: f }; } "
-    "if (!hit) { hit = f; } } "
-    "return hit ? { ok: true, el: hit } : { ok: false };")
+    "if (f.getClientRects().length > 0) { vis.push(f); } else { hid.push(f); } } "
+    "var list = vis.concat(hid), hs = []; "
+    "for (var q = 0; q < list.length; q++) { var hn = ``; "
+    "try { hn = new URL(list[q].src, location.href).hostname; } catch (e) { hn = ``; } "
+    "if (hn && hs.indexOf(hn) < 0) { hs.push(hn); } } "
+    "var res = { ok: false, n: list.length, hosts: hs.join(` `) }; "
+    "if (idx >= 0) { if (idx < list.length) { res.ok = true; res.el = list[idx]; } return res; } "
+    "for (var p = 0; p < list.length; p++) { "
+    "if (String(list[p].src || ``).indexOf(h) >= 0) { res.ok = true; res.el = list[p]; return res; } } "
+    "return res;")
 # WebDriver が要素を返すときの名前（W3C の決まり）
 W3C_ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
@@ -2379,19 +2385,7 @@ def _robin_frame_in(path: list, indent: str, host: str = "") -> list:
            f"{i2}SET FrameBody TO $'''{{\"id\": null}}'''",
            _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", i2)]
     if host:
-        i4 = i3 + "    "
-        out += [f"{i2}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\"]}}'''",
-                _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", i2),
-                f"{i2}SET FrameStatus TO 0",
-                f"{i2}IF FindStatus = 200 THEN",
-                f"{i3}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
-                f"{i3}IF FindObj['value']['ok'] = True THEN",
-                f"{i4}SET FrameElId TO FindObj['value']['el']['{W3C_ELEMENT}']",
-                f"{i4}SET FrameBody TO $'''{{\"id\": {{\"{W3C_ELEMENT}\": \"%FrameElId%\"}}}}'''",
-                _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", i4),
-                f"{i3}END",
-                f"{i2}END"]
-        path = []
+        return _robin_frame_in_host(path, indent, host)
     for n, idx in enumerate(path):
         cond = "" if n == 0 else f"{i2}IF FrameStatus = 200 THEN"
         ind = i2 if n == 0 else i3
@@ -2409,6 +2403,79 @@ def _robin_frame_in(path: list, indent: str, host: str = "") -> list:
             f"{i2}END",
             f"{indent}END"]
     return out
+
+
+def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
+    """サイト名で埋め込み画面を探して中へ切り替える（最大 StepWait 秒）。
+
+    1. iframe の src にサイト名を含むものがあれば、それに切り替える。
+    2. 無ければ（src が Salesforce の URL で、そこから Box へ移る作りなど）、
+       見えている iframe から順に中へ入り、今のアドレスにサイト名を含むかを確かめる。
+    切り替えられなければ、その画面にある埋め込み画面のサイト名を添えて失敗にする。"""
+    ii = [indent + "    " * k for k in range(9)]
+    el_body = f"SET FrameBody TO $'''{{\"id\": {{\"{W3C_ELEMENT}\": \"%FrameElId%\"}}}}'''"
+    top_body = "SET FrameBody TO $'''{\"id\": null}'''"
+    return [
+        f"{indent}# 埋め込み画面（別のサイト）の中へ切り替える frame={json.dumps(path)} host={host}",
+        f"{indent}SET FrameOk TO False",
+        f"{indent}SET FrameWaited TO 0",
+        f"{indent}SET FrameHosts TO $''''''",
+        f"{indent}LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
+        f"{ii[1]}{top_body}",
+        _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[1]),
+        f"{ii[1]}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\", -1]}}'''",
+        _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[1]),
+        f"{ii[1]}IF FindStatus = 200 THEN",
+        f"{ii[2]}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+        f"{ii[2]}SET FrameHosts TO FindObj['value']['hosts']",
+        f"{ii[2]}SET FrameCnt TO FindObj['value']['n']",
+        f"{ii[2]}IF FindObj['value']['ok'] = True THEN",
+        f"{ii[3]}SET FrameElId TO FindObj['value']['el']['{W3C_ELEMENT}']",
+        f"{ii[3]}{el_body}",
+        _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[3]),
+        f"{ii[3]}IF FrameStatus = 200 THEN",
+        f"{ii[4]}SET FrameOk TO True",
+        f"{ii[3]}END",
+        f"{ii[2]}END",
+        f"{ii[2]}# src に無ければ、埋め込み画面に 1 つずつ入って今のアドレスを確かめる",
+        f"{ii[2]}SET FrameIdx TO 0",
+        f"{ii[2]}LOOP WHILE FrameOk = False AND FrameIdx < FrameCnt",
+        f"{ii[3]}{top_body}",
+        _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[3]),
+        f"{ii[3]}SET FindBody TO $'''{{\"script\": \"%FrameFindJs%\", \"args\": [\"{host}\", %FrameIdx%]}}'''",
+        _web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[3]),
+        f"{ii[3]}IF FindStatus = 200 THEN",
+        f"{ii[4]}Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+        f"{ii[4]}IF FindObj['value']['ok'] = True THEN",
+        f"{ii[5]}SET FrameElId TO FindObj['value']['el']['{W3C_ELEMENT}']",
+        f"{ii[5]}{el_body}",
+        _web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[5]),
+        f"{ii[5]}IF FrameStatus = 200 THEN",
+        f"{ii[6]}SET HrefBody TO $'''{{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", "
+        f"\"args\": [\"{host}\"]}}'''",
+        _web("ExecUrl", "Post", "HrefBody", "HrefResp", "HrefStatus", ii[6]),
+        f"{ii[6]}IF HrefStatus = 200 THEN",
+        f"{ii[7]}Variables.ConvertJsonToCustomObject Json: HrefResp CustomObject=> HrefObj",
+        f"{ii[7]}IF HrefObj['value'] = True THEN",
+        f"{ii[8]}SET FrameOk TO True",
+        f"{ii[7]}END",
+        f"{ii[6]}END",
+        f"{ii[5]}END",
+        f"{ii[4]}END",
+        f"{ii[3]}END",
+        f"{ii[3]}SET FrameIdx TO FrameIdx + 1",
+        f"{ii[2]}END",
+        f"{ii[1]}END",
+        f"{ii[1]}IF FrameOk = False THEN",
+        f"{ii[2]}WAIT 1",
+        f"{ii[2]}SET FrameWaited TO FrameWaited + 1",
+        f"{ii[1]}END",
+        f"{indent}END",
+        f"{indent}IF FrameOk = False THEN",
+        f"{ii[1]}SET RowError TO $'''埋め込み画面（{host}）に切り替えられませんでした"
+        "（この画面の埋め込み画面: %FrameHosts%）'''",
+        f"{indent}END",
+    ]
 
 
 def _robin_act_best_effort(cands: list, action: str, value: str, indent: str,
@@ -4721,6 +4788,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
                     L.extend(_robin_frame_top(inner))
                 if xf is not None:
                     L.extend(_robin_frame_in(xf, inner, _frame_host(st)))
+                    if _frame_host(st):
+                        L.extend(_robin_fail(inner, _cap_vals))
                 xf_cur = xk
         # 埋め込み画面の中へ切り替えたあとは、その画面がいちばん外になる
         _GEN["frame"] = None if xf_cur is not None else _frame_of(st)

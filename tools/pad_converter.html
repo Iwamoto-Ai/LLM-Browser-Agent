@@ -2517,17 +2517,23 @@ function robinFrameTop(indent) {
 
 // 埋め込み画面（iframe）を、読み込んだ先のサイト名で探す（FRAME_FIND_JS と同じ）
 var FRAME_FIND_JS =
-  "var h = arguments[0], all = []; " +
+  "var h = arguments[0], idx = arguments[1], all = [], vis = [], hid = []; " +
   "function walk(r) { var fs = r.querySelectorAll(`iframe, frame`); " +
   "for (var i = 0; i < fs.length; i++) { all.push(fs[i]); } " +
   "var es = r.querySelectorAll(`*`); " +
   "for (var j = 0; j < es.length; j++) { if (es[j].shadowRoot) { walk(es[j].shadowRoot); } } } " +
-  "walk(document); var hit = null; " +
+  "walk(document); " +
   "for (var k = 0; k < all.length; k++) { var f = all[k]; " +
-  "if (String(f.src || ``).indexOf(h) < 0) { continue; } " +
-  "if (f.getClientRects().length > 0) { return { ok: true, el: f }; } " +
-  "if (!hit) { hit = f; } } " +
-  "return hit ? { ok: true, el: hit } : { ok: false };";
+  "if (f.getClientRects().length > 0) { vis.push(f); } else { hid.push(f); } } " +
+  "var list = vis.concat(hid), hs = []; " +
+  "for (var q = 0; q < list.length; q++) { var hn = ``; " +
+  "try { hn = new URL(list[q].src, location.href).hostname; } catch (e) { hn = ``; } " +
+  "if (hn && hs.indexOf(hn) < 0) { hs.push(hn); } } " +
+  "var res = { ok: false, n: list.length, hosts: hs.join(` `) }; " +
+  "if (idx >= 0) { if (idx < list.length) { res.ok = true; res.el = list[idx]; } return res; } " +
+  "for (var p = 0; p < list.length; p++) { " +
+  "if (String(list[p].src || ``).indexOf(h) >= 0) { res.ok = true; res.el = list[p]; return res; } } " +
+  "return res;";
 var W3C_ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 
 // 埋め込み画面のサイト名（_frame_host と同じ）
@@ -2546,20 +2552,7 @@ function robinFrameIn(path, indent, host) {
              indent + "LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
              i2 + "SET FrameBody TO $'''{\"id\": null}'''",
              web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", i2)];
-  if (host) {
-    out.push(i2 + "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"" + host + "\"]}'''",
-             web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", i2),
-             i2 + "SET FrameStatus TO 0",
-             i2 + "IF FindStatus = 200 THEN",
-             i3 + "Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
-             i3 + "IF FindObj['value']['ok'] = True THEN",
-             i4 + "SET FrameElId TO FindObj['value']['el']['" + W3C_ELEMENT + "']",
-             i4 + "SET FrameBody TO $'''{\"id\": {\"" + W3C_ELEMENT + "\": \"%FrameElId%\"}}'''",
-             web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", i4),
-             i3 + "END",
-             i2 + "END");
-    path = [];
-  }
+  if (host) { return robinFrameInHost(path, indent, host); }
   path.forEach(function (idx, n) {
     var ind = n === 0 ? i2 : i3;
     if (n > 0) { out.push(i2 + "IF FrameStatus = 200 THEN"); }
@@ -2575,6 +2568,75 @@ function robinFrameIn(path, indent, host) {
            i2 + "END",
            indent + "END");
   return out;
+}
+
+// サイト名で埋め込み画面を探して中へ切り替える（_robin_frame_in_host と同じ）
+function robinFrameInHost(path, indent, host) {
+  var ii = [];
+  for (var k = 0; k < 9; k++) { ii.push(indent + new Array(k + 1).join("    ")); }
+  var elBody = "SET FrameBody TO $'''{\"id\": {\"" + W3C_ELEMENT + "\": \"%FrameElId%\"}}'''";
+  var topBody = "SET FrameBody TO $'''{\"id\": null}'''";
+  return [
+    indent + "# 埋め込み画面（別のサイト）の中へ切り替える frame=" + JSON.stringify(path).split(",").join(", ") + " host=" + host,
+    indent + "SET FrameOk TO False",
+    indent + "SET FrameWaited TO 0",
+    indent + "SET FrameHosts TO $''''''",
+    indent + "LOOP WHILE FrameOk = False AND FrameWaited < StepWait",
+    ii[1] + topBody,
+    web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[1]),
+    ii[1] + "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"" + host + "\", -1]}'''",
+    web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[1]),
+    ii[1] + "IF FindStatus = 200 THEN",
+    ii[2] + "Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+    ii[2] + "SET FrameHosts TO FindObj['value']['hosts']",
+    ii[2] + "SET FrameCnt TO FindObj['value']['n']",
+    ii[2] + "IF FindObj['value']['ok'] = True THEN",
+    ii[3] + "SET FrameElId TO FindObj['value']['el']['" + W3C_ELEMENT + "']",
+    ii[3] + elBody,
+    web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[3]),
+    ii[3] + "IF FrameStatus = 200 THEN",
+    ii[4] + "SET FrameOk TO True",
+    ii[3] + "END",
+    ii[2] + "END",
+    ii[2] + "# src に無ければ、埋め込み画面に 1 つずつ入って今のアドレスを確かめる",
+    ii[2] + "SET FrameIdx TO 0",
+    ii[2] + "LOOP WHILE FrameOk = False AND FrameIdx < FrameCnt",
+    ii[3] + topBody,
+    web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[3]),
+    ii[3] + "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"" + host + "\", %FrameIdx%]}'''",
+    web("ExecUrl", "Post", "FindBody", "FindResp", "FindStatus", ii[3]),
+    ii[3] + "IF FindStatus = 200 THEN",
+    ii[4] + "Variables.ConvertJsonToCustomObject Json: FindResp CustomObject=> FindObj",
+    ii[4] + "IF FindObj['value']['ok'] = True THEN",
+    ii[5] + "SET FrameElId TO FindObj['value']['el']['" + W3C_ELEMENT + "']",
+    ii[5] + elBody,
+    web("FrameUrl", "Post", "FrameBody", "FrameResp", "FrameStatus", ii[5]),
+    ii[5] + "IF FrameStatus = 200 THEN",
+    ii[6] + "SET HrefBody TO $'''{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", " +
+      "\"args\": [\"" + host + "\"]}'''",
+    web("ExecUrl", "Post", "HrefBody", "HrefResp", "HrefStatus", ii[6]),
+    ii[6] + "IF HrefStatus = 200 THEN",
+    ii[7] + "Variables.ConvertJsonToCustomObject Json: HrefResp CustomObject=> HrefObj",
+    ii[7] + "IF HrefObj['value'] = True THEN",
+    ii[8] + "SET FrameOk TO True",
+    ii[7] + "END",
+    ii[6] + "END",
+    ii[5] + "END",
+    ii[4] + "END",
+    ii[3] + "END",
+    ii[3] + "SET FrameIdx TO FrameIdx + 1",
+    ii[2] + "END",
+    ii[1] + "END",
+    ii[1] + "IF FrameOk = False THEN",
+    ii[2] + "WAIT 1",
+    ii[2] + "SET FrameWaited TO FrameWaited + 1",
+    ii[1] + "END",
+    indent + "END",
+    indent + "IF FrameOk = False THEN",
+    ii[1] + "SET RowError TO $'''埋め込み画面（" + host + "）に切り替えられませんでした" +
+      "（この画面の埋め込み画面: %FrameHosts%）'''",
+    indent + "END"
+  ];
 }
 
 function robinActBestEffort(cands, action, value, indent, note, cols) {
@@ -5401,7 +5463,10 @@ function buildRobin(batch, opt) {
       var xk = xf !== null ? [xf, frameHost(lst)] : null;
       if (JSON.stringify(xk) !== JSON.stringify(xfCur)) {
         if (xfCur !== null) { L = L.concat(robinFrameTop(inner)); }
-        if (xf !== null) { L = L.concat(robinFrameIn(xf, inner, frameHost(lst))); }
+        if (xf !== null) {
+          L = L.concat(robinFrameIn(xf, inner, frameHost(lst)));
+          if (frameHost(lst)) { L = L.concat(robinFail(inner, capVals)); }
+        }
         xfCur = xk;
       }
     }

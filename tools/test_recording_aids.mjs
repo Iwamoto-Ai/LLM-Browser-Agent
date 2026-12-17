@@ -322,8 +322,15 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   const find = w.eval("(function () { return function () { " + P.FRAME_FIND_JS + " }; })()");
   let r = find("app.box.com");
   check(r.ok && r.el.id === "box", "部品の中の見えている iframe を選ばない: " + (r.el && r.el.id));
+  check(r.n === 3, "埋め込み画面の数が違う: " + r.n);
   r = find("example.com");
-  check(!r.ok, "無いサイト名なのに iframe を返した");
+  check(!r.ok && r.n === 3, "無いサイト名なのに iframe を返した");
+  // 番号で取るとき（src に無いとき、1 つずつ入って確かめる）は、見えているものが先
+  r = find("example.com", 0);
+  check(r.ok && r.el.id === "vf", "番号 0 が見えている最初の iframe でない: " + (r.el && r.el.id));
+  r = find("example.com", 2);
+  check(r.ok && r.el.id === "hid", "隠れた iframe が最後に来ない: " + (r.el && r.el.id));
+  check(!find("example.com", 3).ok, "数を超えた番号で iframe を返した");
 }
 {
   // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ

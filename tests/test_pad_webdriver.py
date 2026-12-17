@@ -2037,10 +2037,14 @@ def test_press_key_and_cross_site_frame(tmp_path):
     assert pb.startswith("SET ActBody") and '"args": [["aria/検索..."], "focus", ""]' in pb
     # 埋め込み画面の中へ切り替え（遅れて出るので待つ）→ 読み取り → 元の画面へ戻る
     fi = lines.index("# 埋め込み画面（別のサイト）の中へ切り替える frame=[0] host=app.box.com")
-    assert lines[fi + 3] == "LOOP WHILE FrameOk = False AND FrameWaited < StepWait"
+    assert lines[fi + 4] == "LOOP WHILE FrameOk = False AND FrameWaited < StepWait"
+    # src に無ければ 1 つずつ入って今のアドレスを確かめ、だめなら理由を添えて失敗にする
+    assert any(ln.startswith("SET HrefBody TO") and "location.href.indexOf(arguments[0])" in ln for ln in lines)
+    ng = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET RowError TO $'''埋め込み画面（app.box.com）"))
+    assert "%FrameHosts%" in lines[ng] and lines[ng + 2] == "IF RowError <> $'''''' THEN"
     # サイト名で iframe を探し、見つけた要素へ切り替える（番号だと前に開いた画面の iframe に入ることがある）
     fb = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET FindBody TO"))
-    assert lines[fb] == "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"app.box.com\"]}'''"
+    assert lines[fb] == "SET FindBody TO $'''{\"script\": \"%FrameFindJs%\", \"args\": [\"app.box.com\", -1]}'''"
     js = "".join(ln.split("$'''", 1)[1][:-3].replace("%FrameFindJs%", "", 1)
                  for ln in lines if ln.startswith("SET FrameFindJs TO"))
     assert js == pad.FRAME_FIND_JS and all(len(ln) < 140 for ln in lines if ln.startswith("SET FrameFindJs"))
