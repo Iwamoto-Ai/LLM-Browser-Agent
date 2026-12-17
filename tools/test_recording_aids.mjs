@@ -288,6 +288,27 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   check(!r.ok, "無い項目なのに読めた: " + JSON.stringify(r));
 }
 {
+  // aria/名前・text/文字も部品の中まで探す。前に開いた画面の隠れた同名の要素には当たらない
+  const dom = new JSDOM('<body><a id="old" href="#" style="display:none">資料</a><div id="host"></div></body>',
+                        { runScripts: "outside-only" });
+  const w = dom.window, d = w.document;
+  // jsdom は配置を計算しないので、見えているかは getClientRects で決める
+  w.Element.prototype.getClientRects = function () {
+    return this.style && this.style.display === "none" ? [] : [{ width: 1, height: 1 }];
+  };
+  const sr = d.getElementById("host").attachShadow({ mode: "open" });
+  sr.innerHTML = '<ul role="tablist"><li><a id="tab" role="tab" href="#">資料</a></li></ul>';
+  let hit = [];
+  sr.getElementById("tab").addEventListener("click", (e) => { hit.push("tab"); e.preventDefault(); });
+  d.getElementById("old").addEventListener("click", (e) => { hit.push("old"); e.preventDefault(); });
+  const fn = w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  let r = fn(["aria/資料"], "click", "");
+  check(r.ok && hit.join() === "tab", "aria/ で部品の中のタブを押せない: " + JSON.stringify(r) + " " + hit.join());
+  hit = [];
+  r = fn(["text/資料"], "click", "");
+  check(r.ok && hit.join() === "tab", "text/ で部品の中のタブを押せない: " + JSON.stringify(r) + " " + hit.join());
+}
+{
   // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ
   const dom = new JSDOM('<body>' +
     '<h2>商談</h2><table><tr><td><a id="s" href="#">商談A</a></td><td>PM-1</td></tr></table>' +
