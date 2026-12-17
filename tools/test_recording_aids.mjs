@@ -260,6 +260,15 @@ const dup = '<div id="PosCreateAsnLink"><table><tr><td>' +
   check(r2.ok && d.activeElement.id === "f", "ボタンを指したときにフォーカス中の入力欄へ打ち込まない: " + JSON.stringify(r2));
 }
 {
+  // focus：目印が入力欄でない（Salesforce のヘッダーの「検索...」ボタン）ときは、
+  // フォーカスのある入力欄からフォーカスを奪わない（Enter が検索窓に届かなくなる）
+  const on = runAct('<button id="b" aria-label="検索...">検索...</button><input id="f" value="PM1">', ["#f"], "focus", "");
+  const d = on.w.document;
+  const fn = on.w.eval("(function () { return function () { " + P.jsActOneline(true, true) + " }; })()");
+  const r = fn(["#b"], "focus", "");
+  check(r.ok && d.activeElement.id === "f", "ボタンを指した focus で入力欄のフォーカスが外れた: " + JSON.stringify(r));
+}
+{
   // row/値@@見出し：同じ値が複数の表にあるとき、その見出しの下の表だけから選ぶ
   const dom = new JSDOM('<body>' +
     '<h2>商談</h2><table><tr><td><a id="s" href="#">商談A</a></td><td>PM-1</td></tr></table>' +
