@@ -105,6 +105,17 @@ const PRESS_BATCH = path.join(os.tmpdir(), "parity_press_batch.json");
   fs.writeFileSync(PRESS_BATCH, JSON.stringify(b, null, 2), "utf8");
 }
 
+// 読み取った値を明細に書き込む（空の欄だけ／上書き）
+const WB_BATCH = path.join(os.tmpdir(), "parity_wb_batch.json");
+const WB_OW_BATCH = path.join(os.tmpdir(), "parity_wb_ow_batch.json");
+{
+  const b = JSON.parse(fs.readFileSync(PRESS_BATCH, "utf8"));
+  b.options = Object.assign({}, b.options || {}, { writeBack: true });
+  fs.writeFileSync(WB_BATCH, JSON.stringify(b, null, 2), "utf8");
+  b.options.writeBackOverwrite = true;
+  fs.writeFileSync(WB_OW_BATCH, JSON.stringify(b, null, 2), "utf8");
+}
+
 const cases = [
   { batch: "examples/pad/pad_sample_batch.json", idCol: "ID",
     details: "C:\\temp\\sample_batch.csv", browser: "edge" },
@@ -163,6 +174,10 @@ const cases = [
   { batch: "tests/fixtures/robin_parse_rich_batch.json", idCol: "番号",
     details: "C:\\parity_no_such_dir\\edi2_batch.xlsx", browser: "edge",
     py: ["--result-xlsx"], js: { resultXlsx: true }, label: "明細が Excel・結果の Excel も作る" },
+  { batch: WB_BATCH, idCol: "番号", details: "C:\\temp\\d.csv", browser: "edge",
+    label: "読み取った値を明細（CSV）に書き込む" },
+  { batch: WB_OW_BATCH, idCol: "番号", details: "C:\\parity_no_such_dir\\edi2_batch.xlsx", browser: "edge",
+    label: "読み取った値を明細（Excel）に上書きで書き込む" },
 ];
 
 let ng = 0;
@@ -218,7 +233,8 @@ for (const c of cases) {
   const robins = [];
   const py = path.join(os.tmpdir(), "py.robin.txt");
   for (const b of ["recordings/edi2_practice_batch.json", "tests/fixtures/robin_parse_rich_batch.json",
-                   SITE_BATCH, "recordings/edi_practice_batch.json", CHECK_BATCH, FLOW_BATCH, SHARE_BATCH, RESULT_BATCH, PRESS_BATCH]) {
+                   SITE_BATCH, "recordings/edi_practice_batch.json", CHECK_BATCH, FLOW_BATCH, SHARE_BATCH, RESULT_BATCH, PRESS_BATCH,
+                   WB_BATCH, WB_OW_BATCH]) {
     execFileSync(PY, ["pad_webdriver_ref.py", "--batch", b, "--details", "C:\\temp\\d.csv",
       "--id-column", (PadConvert.loadRecording(fs.readFileSync(b, "utf8")).options || {}).idCol || "ID", "--robin", py,
       "--pad-out-dir", "C:\\temp"], { stdio: "pipe" });

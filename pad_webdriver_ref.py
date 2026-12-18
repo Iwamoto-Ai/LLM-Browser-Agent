@@ -2868,6 +2868,11 @@ def parse_robin(text: str):
             opts["shareWait"] = int(sets["ShareWaitSec"])
         if sets.get("ShareTries", "").isdigit() and int(sets["ShareTries"]) != SHARE_TRIES_DEFAULT:
             opts["shareTries"] = int(sets["ShareTries"])
+    # 読み取った値を明細にも書き込む
+    if "# ================= 読み取った値を明細に書き込む準備 =================" in lines:
+        opts["writeBack"] = True
+        if "# 値が入っている欄も上書きする（前の値は結果の理由に残す）" in lines:
+            opts["writeBackOverwrite"] = True
     _df = _robin_unstr(sets.get("DetailsFile", ""))
     # 前のフローの結果を明細にする（以前の Robin は pad_result.csv を読むことで見分ける）
     _from_res = "SET FromResult TO True" in lines or _df.endswith("\\pad_result.csv")
@@ -3471,6 +3476,221 @@ def _robin_xlsx_untime(ncols: int, ind: str) -> list:
     return out
 
 
+# ------------------------------------------------------------
+# 読み取った値を明細に書き込む（options.writeBack）
+#
+# 画面から読み取った値（capture）を、明細の同じ名前の列に 1 件ごとに書き込む。
+# 手作業で明細にコピーしていた値が、そのまま次のフローの明細になる。
+# - 空の欄にだけ書く。値が入っていて違うときは、結果の理由に「明細と違う」と残す。
+#   writeBackOverwrite なら上書きする（前の値を理由に残す）。
+# - 流し始めに、明細が開かれていないかを確かめ（開いていたら止める）、バックアップを作る。
+# - 書く前に、その行の ID が今の件と同じかを確かめる（違えば書かない）。
+# - Excel は先頭に ' を付けて文字として書く（12 桁の番号・日付が数値や日付にならない）。
+# 書き方は実機で確かめた（writeback_test.robin）。
+# ------------------------------------------------------------
+WB_BACKUP_DIR = "明細バックアップ"
+WB_MAX_COLS = 60
+
+
+def write_back_of(batch: dict, details_from_result: bool):
+    """明細への書き込みの設定。明細が前のフローの結果のとき・読み取りが無いときは None。"""
+    o = (batch or {}).get("options") or {}
+    if not o.get("writeBack") or details_from_result:
+        return None
+    names = [n for n in _capture_names(batch) if n != SHARE_COL]
+    if not names:
+        return None
+    return {"names": names, "overwrite": bool(o.get("writeBackOverwrite"))}
+
+
+def _wb_lock_cmd() -> str:
+    """明細ファイルを、ほかから開けないように開いてみる PowerShell。開かれていれば終了コード 1。"""
+    return ("SET WbLockCmd TO $'''powershell -NoProfile -Command \"try { $f = [IO.File]::Open("
+            "\\'%DetailsFile%\\', \\'Open\\', \\'ReadWrite\\', \\'None\\'); $f.Close(); exit 0 } "
+            "catch { exit 1 }\"'''")
+
+
+def _robin_wb_log(text: str, ind: str) -> str:
+    return (f"{ind}File.WriteText File: LogFile TextToWrite: {_robin_str('[明細への書き込み] ' + text)} "
+            "AppendNewLine: True IfFileExists: File.IfFileExists.Append Encoding: File.FileEncoding.UTF8")
+
+
+def _robin_wb_setup(wb: dict, xlsx: bool, id_col: str, stem: str) -> list:
+    """流し始めの準備：開かれていないかの確認・バックアップ・書く列の確認。"""
+    names = wb["names"]
+    i1, i2, i3, i4 = "    ", "        ", "            ", "                "
+    E = _robin_str("")
+    out = ["# ================= 読み取った値を明細に書き込む準備 =================",
+           "# 読み取った値（" + "・".join(names) + "）を、明細の同じ名前の列に 1 件ごとに書き込む。",
+           "# " + ("値が入っている欄も上書きする（前の値は結果の理由に残す）" if wb["overwrite"]
+                   else "空の欄にだけ書く。値が入っていて違うときは、結果の理由に「明細と違う」と残す"),
+           "SET WbOn TO False",
+           "SET DetRow TO 0",
+           "IF Halt = False THEN",
+           f"{i1}# 明細ファイルが開かれていたら止める（開いたままだと書き込めず、人の変更とぶつかる）",
+           i1 + _wb_lock_cmd(),
+           _dos("WbLockCmd", "WbLkOut", "WbLkErr", "WbLkExit", 60, i1),
+           f"{i1}IF WbLkExit <> 0 THEN",
+           f"{i2}SET Halt TO True",
+           f"{i2}SET HaltReason TO {_robin_str('明細ファイル（%DetailsFile%）が開かれています。閉じてから流し直してください')}",
+           f"{i1}ELSE",
+           f"{i2}# 書き込む前の明細を「{WB_BACKUP_DIR}」フォルダに残す（名前に日時を付ける）",
+           f"{i2}DateTime.GetCurrentDateTime.Local DateTimeFormat: DateTime.DateTimeFormat.DateAndTime "
+           "CurrentDateTime=> WbDt",
+           f"{i2}Text.ConvertDateTimeToText.FromCustomDateTime DateTime: WbDt "
+           f"CustomFormat: {_robin_str('yyyyMMdd_HHmmss')} Result=> WbStamp",
+           f"{i2}Folder.Create FolderPath: BaseDir FolderName: {_robin_str(WB_BACKUP_DIR)} Folder=> WbBkDirObj",
+           f"{i2}SET WbErr TO False",
+           f"{i2}File.Copy Files: DetailsFile Destination: {_robin_str('%BaseDir%' + chr(92) + WB_BACKUP_DIR)} "
+           "IfFileExists: File.IfExists.Overwrite CopiedFiles=> WbBkCopied",
+           f"{i2}File.RenameFiles.Rename Files: WbBkCopied NewName: {_robin_str(stem + '_バックアップ_%WbStamp%')} "
+           "KeepExtension: True IfFileExists: File.IfExists.Overwrite RenamedFiles=> WbBkRen"]
+    out += _robin_on_error(i2, "WbErr")
+    out += [f"{i2}IF WbErr THEN",
+            f"{i3}SET Halt TO True",
+            f"{i3}SET HaltReason TO {_robin_str('明細のバックアップを作れませんでした（明細には書き込みません）')}",
+            f"{i2}ELSE",
+            _robin_wb_log("バックアップ: %WbBkRen[0].FullName%", i3),
+            f"{i3}SET WbOn TO True"]
+    if xlsx:
+        out += [f"{i3}# 「{DETAILS_SHEET}」シートの 1 行目から、ID と書き込む列の位置を探す",
+                f"{i3}SET WbIdCol TO 0"]
+        out += [f"{i3}SET WbC{k + 1} TO 0" for k in range(len(names))]
+        out += [f"{i3}Excel.LaunchExcel.LaunchAndOpenUnderExistingProcess Path: DetailsFile "
+                "Visible: False ReadOnly: True UseMachineLocale: False Instance=> WbExcel",
+                f"{i3}Excel.SetActiveWorksheet.ActivateWorksheetByName Instance: WbExcel "
+                f"Name: {_robin_str(DETAILS_SHEET)}",
+                f"{i3}LOOP WbHc FROM 1 TO {WB_MAX_COLS} STEP 1",
+                f"{i4}Excel.ReadFromExcel.ReadCell Instance: WbExcel StartColumn: WbHc StartRow: 1 "
+                "GetCellContentsMode: Excel.GetCellContentsMode.FormattedTextValues CellValue=> WbHv",
+                f"{i4}IF WbHv = {_robin_str(id_col)} THEN",
+                f"{i4}    SET WbIdCol TO WbHc",
+                f"{i4}END"]
+        for k, nm in enumerate(names):
+            out += [f"{i4}IF WbHv = {_robin_str(nm)} THEN",
+                    f"{i4}    SET WbC{k + 1} TO WbHc",
+                    f"{i4}END"]
+        out += [f"{i3}END",
+                f"{i3}Excel.CloseExcel.Close Instance: WbExcel",
+                f"{i3}IF WbIdCol = 0 THEN",
+                f"{i3}    SET WbOn TO False",
+                _robin_wb_log(f"「{DETAILS_SHEET}」シートの 1 行目に「{id_col}」列が無いので、明細には書き込みません",
+                              i3 + "    "),
+                f"{i3}END"]
+        for k, nm in enumerate(names):
+            out += [f"{i3}IF WbC{k + 1} = 0 THEN",
+                    _robin_wb_log(f"明細に「{nm}」列が無いので、その値は書き込みません", i3 + "    "),
+                    f"{i3}END"]
+    else:
+        out += [f"{i3}# 書き込み用に明細をもう一度読む（繰り返し中の明細とは別に持つ）",
+                f"{i3}File.ReadFromCSVFile.ReadCSV CSVFile: DetailsFile Encoding: File.CSVEncoding.UTF8 "
+                "TrimFields: True FirstLineContainsColumnNames: True "
+                "ColumnsSeparator: File.CSVColumnsSeparator.Comma CSVTable=> WbRows"]
+        out += [f"{i3}SET WbC{k + 1} TO False" for k in range(len(names))]
+        out += [f"{i3}LOOP FOREACH WbHn IN WbRows.Columns"]
+        for k, nm in enumerate(names):
+            out += [f"{i4}IF WbHn = {_robin_str(nm)} THEN",
+                    f"{i4}    SET WbC{k + 1} TO True",
+                    f"{i4}END"]
+        out += [f"{i3}END"]
+        for k, nm in enumerate(names):
+            out += [f"{i3}IF WbC{k + 1} = False THEN",
+                    _robin_wb_log(f"明細に「{nm}」列が無いので、その値は書き込みません", i3 + "    "),
+                    f"{i3}END"]
+    out += [f"{i2}END", f"{i1}END", "END", ""]
+    return out
+
+
+def _robin_wb_write(wb: dict, xlsx: bool, id_col: str, caps: list, ind: str) -> list:
+    """成功した件の、読み取った値を明細に書き込む。"""
+    names = wb["names"]
+    i2, i3, i4, i5 = ind + "    ", ind + "        ", ind + "            ", ind + "                "
+    E = _robin_str("")
+    out = [f"{ind}# 読み取った値を明細に書き込む（" + ("上書きする" if wb["overwrite"] else "空の欄にだけ") + "）",
+           f"{ind}IF WbOn THEN"]
+    if xlsx:
+        out += [f"{i2}SET WbErr TO False",
+                f"{i2}Excel.LaunchExcel.LaunchAndOpenUnderExistingProcess Path: DetailsFile "
+                "Visible: False ReadOnly: False UseMachineLocale: False Instance=> WbExcel"]
+        out += _robin_on_error(i2, "WbErr")
+        out += [f"{i2}IF WbErr THEN",
+                f"{i3}SET WbNote TO {_robin_str('%WbNote%（明細を開けず、書き込めませんでした）')}",
+                f"{i2}ELSE",
+                f"{i3}Excel.SetActiveWorksheet.ActivateWorksheetByName Instance: WbExcel "
+                f"Name: {_robin_str(DETAILS_SHEET)}",
+                f"{i3}# 1 行目が列名なので、明細の n 件目は n+1 行目。その行の ID が今の件かを確かめてから書く",
+                f"{i3}SET WbRowNo TO DetRow + 1",
+                f"{i3}Excel.ReadFromExcel.ReadCell Instance: WbExcel StartColumn: WbIdCol StartRow: WbRowNo "
+                "GetCellContentsMode: Excel.GetCellContentsMode.FormattedTextValues CellValue=> WbCur",
+                f"{i3}IF WbCur <> RowId THEN",
+                f"{i4}SET WbNote TO {_robin_str('%WbNote%（明細の %WbRowNo% 行目が %RowId% ではないため、明細に書き込みませんでした）')}",
+                f"{i3}ELSE"]
+        for k, nm in enumerate(names):
+            cap = f"Cap{caps.index(nm) + 1}"
+            out += [f"{i4}IF WbC{k + 1} > 0 AND {cap} <> {E} THEN",
+                    f"{i5}Excel.ReadFromExcel.ReadCell Instance: WbExcel StartColumn: WbC{k + 1} StartRow: WbRowNo "
+                    "GetCellContentsMode: Excel.GetCellContentsMode.FormattedTextValues CellValue=> WbCur"]
+            out += _wb_decide(nm, cap, i5,
+                              f"Excel.WriteToExcel.WriteCell Instance: WbExcel "
+                              f"Value: $'''\\'%{cap}%''' Column: WbC{k + 1} Row: WbRowNo", wb["overwrite"])
+            out += [f"{i4}END"]
+        out += [f"{i3}END",
+                f"{i3}SET WbErr TO False",
+                f"{i3}Excel.CloseExcel.CloseAndSave Instance: WbExcel"]
+        out += _robin_on_error(i3, "WbErr")
+        out += [f"{i3}IF WbErr THEN",
+                f"{i3}    SET WbNote TO {_robin_str('%WbNote%（明細を保存できませんでした）')}",
+                f"{i3}END",
+                f"{i2}END"]
+    else:
+        out += [f"{i2}SET WbIdx TO DetRow - 1",
+                f"{i2}SET WbDirty TO False",
+                f"{i2}SET WbCur TO WbRows[WbIdx]['{id_col}']",
+                f"{i2}IF WbCur <> RowId THEN",
+                f"{i3}SET WbNote TO {_robin_str('%WbNote%（明細の %DetRow% 件目が %RowId% ではないため、明細に書き込みませんでした）')}",
+                f"{i2}ELSE"]
+        for k, nm in enumerate(names):
+            cap = f"Cap{caps.index(nm) + 1}"
+            out += [f"{i3}IF WbC{k + 1} = True AND {cap} <> {E} THEN",
+                    f"{i4}SET WbCur TO WbRows[WbIdx]['{nm}']"]
+            out += _wb_decide(nm, cap, i4,
+                              f"Variables.ModifyDataTableItem DataTable: WbRows "
+                              f"ColumnNameOrIndex: {_robin_str(nm)} RowIndex: WbIdx Value: {cap}",
+                              wb["overwrite"], dirty=True)
+            out += [f"{i3}END"]
+        out += [f"{i2}END",
+                f"{i2}IF WbDirty THEN",
+                f"{i3}SET WbErr TO False",
+                f"{i3}File.WriteToCSVFile.WriteCSV VariableToWrite: WbRows CSVFile: DetailsFile "
+                "CsvFileEncoding: File.CSVEncoding.UTF8 IncludeColumnNames: True "
+                "IfFileExists: File.IfFileExists.Overwrite ColumnsSeparator: File.CSVColumnsSeparator.Comma"]
+        out += _robin_on_error(i3, "WbErr")
+        out += [f"{i3}IF WbErr THEN",
+                f"{i3}    SET WbNote TO {_robin_str('%WbNote%（明細を保存できませんでした）')}",
+                f"{i3}END",
+                f"{i2}END"]
+    out += [f"{ind}END"]
+    return out
+
+
+def _wb_decide(nm: str, cap: str, ind: str, write: str, overwrite: bool, dirty: bool = False) -> list:
+    """欄が空なら書く。値があれば、上書きするか、違うことを理由に残す。"""
+    E = _robin_str("")
+    i2 = ind + "    "
+    w = [f"{i2}{write}"] + ([f"{i2}SET WbDirty TO True"] if dirty else [])
+    if overwrite:
+        return ([f"{ind}IF WbCur <> {E} AND WbCur <> {cap} THEN",
+                 f"{i2}SET WbNote TO {_robin_str('%WbNote%（明細の「' + nm + '」を上書き：前は %WbCur%）')}",
+                 f"{ind}END",
+                 f"{ind}IF WbCur <> {cap} THEN"] + w + [f"{ind}END"])
+    return ([f"{ind}IF WbCur = {E} THEN"] + w
+            + [f"{ind}ELSE",
+               f"{i2}IF WbCur <> {cap} THEN",
+               f"{i2}    SET WbNote TO {_robin_str('%WbNote%（明細の「' + nm + '」と違う：明細は %WbCur%）')}",
+               f"{i2}END",
+               f"{ind}END"])
+
+
 def _robin_result_xlsx(ncols: int) -> list:
     """結果 CSV から、見る用の xlsx を作る。名前に日時を付けて、前回の分を
     開いたままでも保存できるようにする。値は ' を付けて文字のまま書く。"""
@@ -3950,6 +4170,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     # 明細が Excel（.xlsx）なら、PAD の Excel アクションで「明細」シートを読み、
     # 最後に結果 CSV から見る用の xlsx を作る。前のバッチの結果を読むときは CSV。
     xlsx = details_is_xlsx(details_path) and not details_from_result
+    # 読み取った値を明細にも書き込むか（明細が前のフローの結果のときは書かない）
+    wb = write_back_of(batch, details_from_result)
     # 結果 CSV に引き継ぐ明細の列は、いちばん右に足す（すでにある列名と同じものは足さない）
     _fixed = [id_col, key_head, "結果", "理由", "エビデンス", "実行日時"] + caps
     carry = [c for c in carry if c not in _fixed]
@@ -3960,7 +4182,7 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     # 成功の行の理由。共有フォルダに置けなかったときだけ、そのことが入る
     # 成功の理由：共有フォルダに置けなかった・エビデンスを保存できなかった、を残す
     has_shot = any(s.get("type") == "screenshot" for s in loop_steps)
-    _ok_parts = ("%ShareWarn%" if share else "") + ("%ShotWarn%" if has_shot else "")
+    _ok_parts = ("%ShareWarn%" if share else "") + ("%ShotWarn%" if has_shot else "") + ("%WbNote%" if wb else "")
     _ok_reason = f'"{_ok_parts}"' if _ok_parts else ""
     _mkeys = " ／ ".join(key_cols[1:]) if len(key_cols) > 1 else "なし"
     A(f"# タイトル: {_mtitle}")
@@ -4680,6 +4902,9 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A("")
     if not precheck:
         L.extend(_read_blk)
+    if wb:
+        _wb_stem = details_path.replace(chr(92), "/").rstrip("/").split("/")[-1].rsplit(".", 1)[0] or "明細"
+        L.extend(_robin_wb_setup(wb, xlsx, id_col, _wb_stem))
     A("IF Halt = False THEN")
     A("    # 結果 CSV は、そのまま明細として読み直せる列構成にする。")
     A("    # ID だけでなく業務キーも入れないと、再実行で対象を特定できない。")
@@ -4702,11 +4927,16 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     inner = "        "
     A(f"{ind}# ================= 明細ごとの繰り返し =================")
     A(f"{ind}LOOP FOREACH Row IN Rows")
+    if wb:
+        A(f"{inner}# 明細の何件目か（読み取った値を明細のその行に書き込むため。飛ばす行も数える）")
+        A(f"{inner}SET DetRow TO DetRow + 1")
     A(f"{inner}# 明細の列を変数に取り出す（リテラル内に単引用符を入れないため）")
     A("@@COLVARS@@")
     A(f"{inner}SET RowId TO Col1")
     A(f"{inner}SET RowKey TO {key_ref}")
     A(f"{inner}SET RowError TO $''''''")
+    if wb:
+        A(f"{inner}SET WbNote TO $''''''")
     for _i in range(len(caps)):
         A(f"{inner}SET Cap{_i + 1} TO $''''''")
     A("")
@@ -4931,6 +5161,8 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     _GEN["frame"] = None
 
     _ev = "%EvPath%" if dl_only else "%ShotPath%"
+    if wb:
+        L.extend(_robin_wb_write(wb, xlsx, id_col, caps, inner))
     A(f"{inner}# ここまで来たら成功")
     A(f"{inner}SET PrevFailed TO False")
     A(f"{inner}SET OkCount TO OkCount + 1")
