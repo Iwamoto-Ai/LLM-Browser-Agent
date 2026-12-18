@@ -2174,7 +2174,14 @@ def test_write_back_captures_to_details(tmp_path):
     blk = lines[w:ok]
     assert "IF WbCur <> RowId THEN" in blk
     assert "Excel.WriteToExcel.WriteCell Instance: WbExcel Value: $'''\\'%Cap1%''' Column: WbC1 Row: WbRowNo" in blk
-    assert "Excel.CloseExcel.CloseAndSave Instance: WbExcel" in blk
+    # 明細は流し始めに書き込み用で 1 回だけ開き、1 件ごとに上書き保存、流し終わりに閉じる
+    assert "Excel.SaveExcel.Save Instance: WbExcel" in blk
+    assert not any(ln.startswith("Excel.LaunchExcel") for ln in blk)
+    opn = next(i for i, ln in enumerate(lines) if ln.startswith("Excel.LaunchExcel.LaunchAndOpenUnderExistingProcess "
+                                                                 "Path: DetailsFile Visible: False ReadOnly: False"))
+    assert setup < opn < loop
+    cls = lines.index("# 書き込み用に開いていた明細を閉じる（1 件ごとに保存してあるので、保存せずに閉じる）")
+    assert ok < cls and lines[cls + 2] == "Excel.CloseExcel.Close Instance: WbExcel"
     assert "SET WbNote TO $'''%WbNote%（明細の「商談名」と違う：明細は %WbCur%）'''" in blk
     assert "%WbNote%" in next(ln for ln in lines[ok:] if ",成功," in ln)
     got, _ = pad.parse_robin(txt.split("\n# ---------- 元のバッチ定義")[0])
