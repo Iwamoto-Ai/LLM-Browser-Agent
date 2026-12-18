@@ -2131,3 +2131,70 @@ def test_share_folder_copy(tmp_path):
         b2 = load_recording(_RICH)
         b2["options"].update(o)
         assert "ShareRoot" not in _robin_no_embed(b2, tmp_path)
+
+
+def test_write_back_captures_to_details(tmp_path):
+    """読み取った値を、明細の同じ名前の列に 1 件ごとに書き込む（options.writeBack）。
+
+    Salesforce から読んだ発注番号・商談名を、手作業でコピーしていた明細に入れ、
+    次のフロー（注文受諾）がそのまま使えるようにする。書き方は実機で確かめた。"""
+    b = load_recording(_RICH)
+    b["loop"] = [
+        {"type": "capture", "name": "発注番号", "selectors": [["#po"]]},
+        {"type": "capture", "name": "商談名", "selectors": [["#name"]]},
+    ]
+    b["options"] = dict(b.get("options") or {}, writeBack=True)
+
+    def gen(details, name, **opt):
+        bb = json.loads(json.dumps(b))
+        bb["options"].update(opt)
+        p = tmp_path / name
+        pad.write_robin(bb, details, "番号", str(p))
+        txt = p.read_text(encoding="utf-8")
+        assert pad._lint_robin(txt.split("\n"), log=lambda *_: None) == []
+        return txt, txt.split("\n")
+
+    # ---- Excel の明細（空の欄にだけ書く）----
+    txt, lines = gen(r"C:\temp\meisai.xlsx", "x.robin.txt")
+    lines = [ln.strip() for ln in lines]
+    setup = lines.index("# ================= 読み取った値を明細に書き込む準備 =================")
+    # 流し始め：明細が開かれていたら止める → バックアップ → 1 行目から列の位置を探す
+    assert any(ln.startswith("SET WbLockCmd TO $'''powershell -NoProfile -Command") and "\\'%DetailsFile%\\'" in ln
+               for ln in lines[setup:])
+    assert "SET HaltReason TO $'''明細ファイル（%DetailsFile%）が開かれています。閉じてから流し直してください'''" in lines
+    assert any(ln.startswith("File.RenameFiles.Rename Files: WbBkCopied NewName: $'''meisai_バックアップ_%WbStamp%'''")
+               for ln in lines)
+    assert "IF WbHv = $'''番号''' THEN" in lines and "IF WbHv = $'''商談名''' THEN" in lines
+    loop = lines.index("LOOP FOREACH Row IN Rows")
+    assert lines[loop + 2] == "SET DetRow TO DetRow + 1"         # 飛ばす行も数える（NEXT LOOP より前）
+    assert setup < loop
+    # 成功した件：その行の ID を確かめてから、空の欄にだけ ' を付けて文字で書き、上書き保存
+    w = lines.index("# 読み取った値を明細に書き込む（空の欄にだけ）")
+    ok = lines.index("# ここまで来たら成功")
+    blk = lines[w:ok]
+    assert "IF WbCur <> RowId THEN" in blk
+    assert "Excel.WriteToExcel.WriteCell Instance: WbExcel Value: $'''\\'%Cap1%''' Column: WbC1 Row: WbRowNo" in blk
+    assert "Excel.CloseExcel.CloseAndSave Instance: WbExcel" in blk
+    assert "SET WbNote TO $'''%WbNote%（明細の「商談名」と違う：明細は %WbCur%）'''" in blk
+    assert "%WbNote%" in next(ln for ln in lines[ok:] if ",成功," in ln)
+    got, _ = pad.parse_robin(txt.split("\n# ---------- 元のバッチ定義")[0])
+    assert got["options"].get("writeBack") is True and "writeBackOverwrite" not in got["options"]
+
+    # ---- CSV の明細（上書きする）----
+    txt, lines = gen(r"C:\temp\meisai.csv", "c.robin.txt", writeBackOverwrite=True)
+    lines = [ln.strip() for ln in lines]
+    assert "LOOP FOREACH WbHn IN WbRows.Columns" in lines
+    assert "SET WbCur TO WbRows[WbIdx]['番号']" in lines
+    assert ("Variables.ModifyDataTableItem DataTable: WbRows ColumnNameOrIndex: $'''商談名''' "
+            "RowIndex: WbIdx Value: Cap2") in lines
+    assert any(ln.startswith("File.WriteToCSVFile.WriteCSV VariableToWrite: WbRows CSVFile: DetailsFile") for ln in lines)
+    assert "SET WbNote TO $'''%WbNote%（明細の「発注番号」を上書き：前は %WbCur%）'''" in lines
+    got, _ = pad.parse_robin(txt.split("\n# ---------- 元のバッチ定義")[0])
+    assert got["options"].get("writeBackOverwrite") is True
+
+    # ---- 明細が前のフローの結果のとき・書き込みを選ばないときは出さない ----
+    p = tmp_path / "r.robin.txt"
+    pad.write_robin(json.loads(json.dumps(b)), r"C:\temp\pad_result.csv", "番号", str(p), details_from_result=True)
+    assert "WbOn" not in p.read_text(encoding="utf-8")
+    txt, _ = gen(r"C:\temp\meisai.csv", "n.robin.txt", writeBack=False)
+    assert "WbOn" not in txt and "DetRow" not in txt
