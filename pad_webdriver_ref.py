@@ -2509,6 +2509,46 @@ def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
         f"{i2}SET RowError TO $'''埋め込み画面（{host}）を開けませんでした"
         "（この画面の埋め込み画面: %FrameHosts%／応答 %FindStatus% %FrameStatus%）'''",
         f"{indent}END",
+    ] + _robin_host_signin(host, indent)
+
+
+def _robin_host_signin(host: str, indent: str) -> list:
+    """開き直した画面がサインイン画面なら、人にサインインしてもらってから開き直す。
+
+    「資料」タブの中の Box は Salesforce から渡される情報で見えるが、単独で開くと、
+    ブラウザーが Box にサインインしていない PC ではサインイン画面になる（PAD のブラウザーは
+    毎回まっさら）。パスワードは人が入れる。サインインが要るのは最初の 1 件だけ。"""
+    i2, i3, i4, i5 = (indent + "    " * k for k in range(1, 5))
+    chk = ("SET LoginBody TO $'''{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", "
+           "\"args\": [\"/login\"]}'''")
+    msg = (f"このブラウザーで {host} にサインインしていません。\n\n"
+           "PAD が開いたブラウザーに出ているサインイン画面で、「安全なサインイン」などから"
+           "サインインしてください。\nフォルダが表示されたら［OK］を押してください（続きを流します）。")
+    return [
+        f"{indent}# {host} のサインイン画面になっていたら、人にサインインしてもらう（最初の 1 件だけ）",
+        f"{indent}IF FrameOk = True THEN",
+        f"{i2}WAIT 2",
+        i2 + chk,
+        _web("ExecUrl", "Post", "LoginBody", "LoginResp", "LoginStatus", i2),
+        f"{i2}IF LoginStatus = 200 THEN",
+        f"{i3}Variables.ConvertJsonToCustomObject Json: LoginResp CustomObject=> LoginObj",
+        f"{i3}IF LoginObj['value'] = True THEN",
+        f"{i4}Display.ShowMessageDialog.ShowMessage Title: {_robin_str(host + ' へのサインイン')} Message: "
+        + _robin_str(msg) + " Icon: Display.Icon.Information Buttons: Display.Buttons.OK "
+        "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> LoginBtn",
+        f"{i4}# サインインのあと、同じ画面をもう一度開く",
+        _web("GoUrl", "Post", "FrameGo", "FrameResp", "FrameStatus", i4),
+        f"{i4}WAIT 2",
+        _web("ExecUrl", "Post", "LoginBody", "LoginResp", "LoginStatus", i4),
+        f"{i4}IF LoginStatus = 200 THEN",
+        f"{i5}Variables.ConvertJsonToCustomObject Json: LoginResp CustomObject=> LoginObj",
+        f"{i5}IF LoginObj['value'] = True THEN",
+        f"{i5}    SET RowError TO {_robin_str(host + ' にサインインしていません（サインイン画面のままでした）')}",
+        f"{i5}END",
+        f"{i4}END",
+        f"{i3}END",
+        f"{i2}END",
+        f"{indent}END",
     ]
 
 

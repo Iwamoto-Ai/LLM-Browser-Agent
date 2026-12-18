@@ -2671,6 +2671,42 @@ function robinFrameInHost(path, indent, host) {
     i2 + "SET RowError TO $'''埋め込み画面（" + host + "）を開けませんでした" +
       "（この画面の埋め込み画面: %FrameHosts%／応答 %FindStatus% %FrameStatus%）'''",
     indent + "END"
+  ].concat(robinHostSignin(host, indent));
+}
+
+// 開き直した画面がサインイン画面なら、人にサインインしてもらってから開き直す（_robin_host_signin と同じ）
+function robinHostSignin(host, indent) {
+  var i2 = indent + "    ", i3 = i2 + "    ", i4 = i3 + "    ", i5 = i4 + "    ";
+  var chk = "SET LoginBody TO $'''{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", " +
+    "\"args\": [\"/login\"]}'''";
+  var msg = "このブラウザーで " + host + " にサインインしていません。\n\n" +
+    "PAD が開いたブラウザーに出ているサインイン画面で、「安全なサインイン」などから" +
+    "サインインしてください。\nフォルダが表示されたら［OK］を押してください（続きを流します）。";
+  return [
+    indent + "# " + host + " のサインイン画面になっていたら、人にサインインしてもらう（最初の 1 件だけ）",
+    indent + "IF FrameOk = True THEN",
+    i2 + "WAIT 2",
+    i2 + chk,
+    web("ExecUrl", "Post", "LoginBody", "LoginResp", "LoginStatus", i2),
+    i2 + "IF LoginStatus = 200 THEN",
+    i3 + "Variables.ConvertJsonToCustomObject Json: LoginResp CustomObject=> LoginObj",
+    i3 + "IF LoginObj['value'] = True THEN",
+    i4 + "Display.ShowMessageDialog.ShowMessage Title: " + robinStr(host + " へのサインイン") + " Message: " +
+      robinStr(msg) + " Icon: Display.Icon.Information Buttons: Display.Buttons.OK " +
+      "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> LoginBtn",
+    i4 + "# サインインのあと、同じ画面をもう一度開く",
+    web("GoUrl", "Post", "FrameGo", "FrameResp", "FrameStatus", i4),
+    i4 + "WAIT 2",
+    web("ExecUrl", "Post", "LoginBody", "LoginResp", "LoginStatus", i4),
+    i4 + "IF LoginStatus = 200 THEN",
+    i5 + "Variables.ConvertJsonToCustomObject Json: LoginResp CustomObject=> LoginObj",
+    i5 + "IF LoginObj['value'] = True THEN",
+    i5 + "    SET RowError TO " + robinStr(host + " にサインインしていません（サインイン画面のままでした）"),
+    i5 + "END",
+    i4 + "END",
+    i3 + "END",
+    i2 + "END",
+    indent + "END"
   ];
 }
 

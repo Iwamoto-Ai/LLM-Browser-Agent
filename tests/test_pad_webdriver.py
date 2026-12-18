@@ -2057,7 +2057,19 @@ def test_press_key_and_cross_site_frame(tmp_path):
     assert js == pad.FRAME_FIND_JS and all(len(ln) < 140 for ln in lines if ln.startswith("SET FrameFindJs"))
     # 開けなければ理由を添えて失敗にする。アドレス（ログイン用の文字が入る）はログに書かない
     ng = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET RowError TO $'''埋め込み画面（app.box.com）"))
-    assert "%FrameHosts%" in lines[ng] and lines[ng + 2] == "IF RowError <> $'''''' THEN"
+    assert "%FrameHosts%" in lines[ng]
+    # 開き直した画面がサインイン画面なら、人にサインインしてもらってから開き直す（最初の 1 件だけ）
+    si = lines.index("# app.box.com のサインイン画面になっていたら、人にサインインしてもらう（最初の 1 件だけ）")
+    assert ng < si
+    assert lines[si + 3] == ("SET LoginBody TO $'''{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", "
+                             "\"args\": [\"/login\"]}'''")
+    dlg = next(i for i in range(si, len(lines)) if lines[i].startswith("Display.ShowMessageDialog.ShowMessage Title: "
+                                                                      "$'''app.box.com へのサインイン'''"))
+    re_go = next(i for i in range(dlg, len(lines)) if lines[i] == "# サインインのあと、同じ画面をもう一度開く")
+    assert lines[re_go + 1].startswith("Web.InvokeWebService.InvokeWebService Url: GoUrl")
+    assert "SET RowError TO $'''app.box.com にサインインしていません（サインイン画面のままでした）'''" in lines
+    end = next(i for i in range(dlg, len(lines)) if lines[i] == "IF RowError <> $'''''' THEN")
+    assert dlg < end
     assert not any("%FrameSrc%" in ln for ln in lines if "LogFile" in ln or "ResultFile" in ln)
     cap = next(i for i, ln in enumerate(lines) if ln.startswith("# 画面に出た値を読み取って、結果 CSV の「商談名」"))
     back = [i for i, ln in enumerate(lines) if ln == "# 埋め込み画面から元の画面へ戻る"]
