@@ -2509,6 +2509,46 @@ def _robin_frame_in_host(path: list, indent: str, host: str) -> list:
         f"{i2}SET RowError TO $'''埋め込み画面（{host}）を開けませんでした"
         "（この画面の埋め込み画面: %FrameHosts%／応答 %FindStatus% %FrameStatus%）'''",
         f"{indent}END",
+    ] + _robin_host_signin(host, indent)
+
+
+def _robin_host_signin(host: str, indent: str) -> list:
+    """開き直した画面がサインイン画面なら、人にサインインしてもらってから開き直す。
+
+    「資料」タブの中の Box は Salesforce から渡される情報で見えるが、単独で開くと、
+    ブラウザーが Box にサインインしていない PC ではサインイン画面になる（PAD のブラウザーは
+    毎回まっさら）。パスワードは人が入れる。サインインが要るのは最初の 1 件だけ。"""
+    i2, i3, i4, i5 = (indent + "    " * k for k in range(1, 5))
+    chk = ("SET LoginBody TO $'''{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", "
+           "\"args\": [\"/login\"]}'''")
+    msg = (f"このブラウザーで {host} にサインインしていません。\n\n"
+           "PAD が開いたブラウザーに出ているサインイン画面で、「安全なサインイン」などから"
+           "サインインしてください。\nフォルダが表示されたら［OK］を押してください（続きを流します）。")
+    return [
+        f"{indent}# {host} のサインイン画面になっていたら、人にサインインしてもらう（最初の 1 件だけ）",
+        f"{indent}IF FrameOk = True THEN",
+        f"{i2}WAIT 2",
+        i2 + chk,
+        _web("ExecUrl", "Post", "LoginBody", "LoginResp", "LoginStatus", i2),
+        f"{i2}IF LoginStatus = 200 THEN",
+        f"{i3}Variables.ConvertJsonToCustomObject Json: LoginResp CustomObject=> LoginObj",
+        f"{i3}IF LoginObj['value'] = True THEN",
+        f"{i4}Display.ShowMessageDialog.ShowMessage Title: {_robin_str(host + ' へのサインイン')} Message: "
+        + _robin_str(msg) + " Icon: Display.Icon.Information Buttons: Display.Buttons.OK "
+        "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> LoginBtn",
+        f"{i4}# サインインのあと、同じ画面をもう一度開く",
+        _web("GoUrl", "Post", "FrameGo", "FrameResp", "FrameStatus", i4),
+        f"{i4}WAIT 2",
+        _web("ExecUrl", "Post", "LoginBody", "LoginResp", "LoginStatus", i4),
+        f"{i4}IF LoginStatus = 200 THEN",
+        f"{i5}Variables.ConvertJsonToCustomObject Json: LoginResp CustomObject=> LoginObj",
+        f"{i5}IF LoginObj['value'] = True THEN",
+        f"{i5}    SET RowError TO {_robin_str(host + ' にサインインしていません（サインイン画面のままでした）')}",
+        f"{i5}END",
+        f"{i4}END",
+        f"{i3}END",
+        f"{i2}END",
+        f"{indent}END",
     ]
 
 
@@ -3525,6 +3565,7 @@ def _robin_wb_setup(wb: dict, xlsx: bool, id_col: str, stem: str) -> list:
            "# " + ("値が入っている欄も上書きする（前の値は結果の理由に残す）" if wb["overwrite"]
                    else "空の欄にだけ書く。値が入っていて違うときは、結果の理由に「明細と違う」と残す"),
            "SET WbOn TO False",
+           "SET WbOpen TO False",
            "SET DetRow TO 0",
            "IF Halt = False THEN",
            f"{i1}# 明細ファイルが開かれていたら止める（開いたままだと書き込めず、人の変更とぶつかる）",
@@ -3556,8 +3597,19 @@ def _robin_wb_setup(wb: dict, xlsx: bool, id_col: str, stem: str) -> list:
         out += [f"{i3}# 「{DETAILS_SHEET}」シートの 1 行目から、ID と書き込む列の位置を探す",
                 f"{i3}SET WbIdCol TO 0"]
         out += [f"{i3}SET WbC{k + 1} TO 0" for k in range(len(names))]
-        out += [f"{i3}Excel.LaunchExcel.LaunchAndOpenUnderExistingProcess Path: DetailsFile "
-                "Visible: False ReadOnly: True UseMachineLocale: False Instance=> WbExcel",
+        out += [f"{i3}# 明細は流し終わるまで開いたままにし、1 件ごとに上書き保存する（開け閉めの時間を省く）",
+                f"{i3}SET WbErr TO False",
+                f"{i3}Excel.LaunchExcel.LaunchAndOpenUnderExistingProcess Path: DetailsFile "
+                "Visible: False ReadOnly: False UseMachineLocale: False Instance=> WbExcel"]
+        out += _robin_on_error(i3, "WbErr")
+        out += [f"{i3}IF WbErr THEN",
+                f"{i3}    SET Halt TO True",
+                f"{i3}    SET HaltReason TO {_robin_str('明細ファイル（%DetailsFile%）を書き込み用に開けませんでした')}",
+                f"{i3}    SET WbOn TO False",
+                f"{i3}ELSE",
+                f"{i3}    SET WbOpen TO True",
+                f"{i3}END",
+                f"{i3}IF WbOpen THEN",
                 f"{i3}Excel.SetActiveWorksheet.ActivateWorksheetByName Instance: WbExcel "
                 f"Name: {_robin_str(DETAILS_SHEET)}",
                 f"{i3}LOOP WbHc FROM 1 TO {WB_MAX_COLS} STEP 1",
@@ -3571,9 +3623,10 @@ def _robin_wb_setup(wb: dict, xlsx: bool, id_col: str, stem: str) -> list:
                     f"{i4}    SET WbC{k + 1} TO WbHc",
                     f"{i4}END"]
         out += [f"{i3}END",
-                f"{i3}Excel.CloseExcel.Close Instance: WbExcel",
                 f"{i3}IF WbIdCol = 0 THEN",
                 f"{i3}    SET WbOn TO False",
+                f"{i3}    Excel.CloseExcel.Close Instance: WbExcel",
+                f"{i3}    SET WbOpen TO False",
                 _robin_wb_log(f"「{DETAILS_SHEET}」シートの 1 行目に「{id_col}」列が無いので、明細には書き込みません",
                               i3 + "    "),
                 f"{i3}END"]
@@ -3581,6 +3634,7 @@ def _robin_wb_setup(wb: dict, xlsx: bool, id_col: str, stem: str) -> list:
             out += [f"{i3}IF WbC{k + 1} = 0 THEN",
                     _robin_wb_log(f"明細に「{nm}」列が無いので、その値は書き込みません", i3 + "    "),
                     f"{i3}END"]
+        out += [f"{i3}END"]
     else:
         out += [f"{i3}# 書き込み用に明細をもう一度読む（繰り返し中の明細とは別に持つ）",
                 f"{i3}File.ReadFromCSVFile.ReadCSV CSVFile: DetailsFile Encoding: File.CSVEncoding.UTF8 "
@@ -3609,15 +3663,8 @@ def _robin_wb_write(wb: dict, xlsx: bool, id_col: str, caps: list, ind: str) -> 
     out = [f"{ind}# 読み取った値を明細に書き込む（" + ("上書きする" if wb["overwrite"] else "空の欄にだけ") + "）",
            f"{ind}IF WbOn THEN"]
     if xlsx:
-        out += [f"{i2}SET WbErr TO False",
-                f"{i2}Excel.LaunchExcel.LaunchAndOpenUnderExistingProcess Path: DetailsFile "
-                "Visible: False ReadOnly: False UseMachineLocale: False Instance=> WbExcel"]
-        out += _robin_on_error(i2, "WbErr")
-        out += [f"{i2}IF WbErr THEN",
-                f"{i3}SET WbNote TO {_robin_str('%WbNote%（明細を開けず、書き込めませんでした）')}",
-                f"{i2}ELSE",
-                f"{i3}Excel.SetActiveWorksheet.ActivateWorksheetByName Instance: WbExcel "
-                f"Name: {_robin_str(DETAILS_SHEET)}",
+        i2, i3, i4, i5 = ind, ind + "    ", ind + "        ", ind + "            "
+        out += [f"{i3}SET WbDirty TO False",
                 f"{i3}# 1 行目が列名なので、明細の n 件目は n+1 行目。その行の ID が今の件かを確かめてから書く",
                 f"{i3}SET WbRowNo TO DetRow + 1",
                 f"{i3}Excel.ReadFromExcel.ReadCell Instance: WbExcel StartColumn: WbIdCol StartRow: WbRowNo "
@@ -3632,16 +3679,18 @@ def _robin_wb_write(wb: dict, xlsx: bool, id_col: str, caps: list, ind: str) -> 
                     "GetCellContentsMode: Excel.GetCellContentsMode.FormattedTextValues CellValue=> WbCur"]
             out += _wb_decide(nm, cap, i5,
                               f"Excel.WriteToExcel.WriteCell Instance: WbExcel "
-                              f"Value: $'''\\'%{cap}%''' Column: WbC{k + 1} Row: WbRowNo", wb["overwrite"])
+                              f"Value: $'''\\'%{cap}%''' Column: WbC{k + 1} Row: WbRowNo", wb["overwrite"],
+                              dirty=True)
             out += [f"{i4}END"]
         out += [f"{i3}END",
-                f"{i3}SET WbErr TO False",
-                f"{i3}Excel.CloseExcel.CloseAndSave Instance: WbExcel"]
-        out += _robin_on_error(i3, "WbErr")
-        out += [f"{i3}IF WbErr THEN",
-                f"{i3}    SET WbNote TO {_robin_str('%WbNote%（明細を保存できませんでした）')}",
-                f"{i3}END",
-                f"{i2}END"]
+                f"{i3}IF WbDirty THEN",
+                f"{i4}SET WbErr TO False",
+                f"{i4}Excel.SaveExcel.Save Instance: WbExcel"]
+        out += _robin_on_error(i4, "WbErr")
+        out += [f"{i4}IF WbErr THEN",
+                f"{i4}    SET WbNote TO {_robin_str('%WbNote%（明細を保存できませんでした）')}",
+                f"{i4}END",
+                f"{i3}END"]
     else:
         out += [f"{i2}SET WbIdx TO DetRow - 1",
                 f"{i2}SET WbDirty TO False",
@@ -4753,6 +4802,13 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     # 始めてもらえば、録画にはメニュー移動だけが入り、資格情報は現れない。
     # 起点が分かりにくいサイトでは、人に「起点まで進んでください」と言うより
     # 機械が辿るほうが確実で、説明も要らない。
+    if not any(st.get("type") == "setViewport" for st in setup):
+        # バッチ定義にウィンドウサイズの手順が無くても、変換器の指定（WinW / WinH）を当てる。
+        # 当てないとブラウザーの初期の狭い大きさで開き、Salesforce は検索欄をたたんで
+        # アイコンだけにする（実機で、検索の入力画面が開かず待ち続けた）
+        A("# ウィンドウサイズを当てる（バッチ定義に手順が無くても、冒頭の WinW / WinH で）")
+        A("SET RectBody TO $'''{\"width\": %WinW%, \"height\": %WinH%}'''")
+        A(_web("RectUrl", "Post", "RectBody", "RectResp", "RectStatus"))
     n = 0
     for st in setup:
         t_ = st.get("type")
@@ -5175,6 +5231,13 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     A(f"{ind}END")
     A("END")
     A("")
+    if wb and xlsx:
+        A("# 書き込み用に開いていた明細を閉じる（1 件ごとに保存してあるので、保存せずに閉じる）")
+        A("IF WbOpen THEN")
+        A("    Excel.CloseExcel.Close Instance: WbExcel")
+        A("    SET WbOpen TO False")
+        A("END")
+        A("")
 
     # ---- teardown / 後片付け ----
     if teardown:

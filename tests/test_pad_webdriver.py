@@ -2057,7 +2057,19 @@ def test_press_key_and_cross_site_frame(tmp_path):
     assert js == pad.FRAME_FIND_JS and all(len(ln) < 140 for ln in lines if ln.startswith("SET FrameFindJs"))
     # 開けなければ理由を添えて失敗にする。アドレス（ログイン用の文字が入る）はログに書かない
     ng = next(i for i in range(fi, len(lines)) if lines[i].startswith("SET RowError TO $'''埋め込み画面（app.box.com）"))
-    assert "%FrameHosts%" in lines[ng] and lines[ng + 2] == "IF RowError <> $'''''' THEN"
+    assert "%FrameHosts%" in lines[ng]
+    # 開き直した画面がサインイン画面なら、人にサインインしてもらってから開き直す（最初の 1 件だけ）
+    si = lines.index("# app.box.com のサインイン画面になっていたら、人にサインインしてもらう（最初の 1 件だけ）")
+    assert ng < si
+    assert lines[si + 3] == ("SET LoginBody TO $'''{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", "
+                             "\"args\": [\"/login\"]}'''")
+    dlg = next(i for i in range(si, len(lines)) if lines[i].startswith("Display.ShowMessageDialog.ShowMessage Title: "
+                                                                      "$'''app.box.com へのサインイン'''"))
+    re_go = next(i for i in range(dlg, len(lines)) if lines[i] == "# サインインのあと、同じ画面をもう一度開く")
+    assert lines[re_go + 1].startswith("Web.InvokeWebService.InvokeWebService Url: GoUrl")
+    assert "SET RowError TO $'''app.box.com にサインインしていません（サインイン画面のままでした）'''" in lines
+    end = next(i for i in range(dlg, len(lines)) if lines[i] == "IF RowError <> $'''''' THEN")
+    assert dlg < end
     assert not any("%FrameSrc%" in ln for ln in lines if "LogFile" in ln or "ResultFile" in ln)
     cap = next(i for i, ln in enumerate(lines) if ln.startswith("# 画面に出た値を読み取って、結果 CSV の「商談名」"))
     back = [i for i, ln in enumerate(lines) if ln == "# 埋め込み画面から元の画面へ戻る"]
@@ -2174,7 +2186,14 @@ def test_write_back_captures_to_details(tmp_path):
     blk = lines[w:ok]
     assert "IF WbCur <> RowId THEN" in blk
     assert "Excel.WriteToExcel.WriteCell Instance: WbExcel Value: $'''\\'%Cap1%''' Column: WbC1 Row: WbRowNo" in blk
-    assert "Excel.CloseExcel.CloseAndSave Instance: WbExcel" in blk
+    # 明細は流し始めに書き込み用で 1 回だけ開き、1 件ごとに上書き保存、流し終わりに閉じる
+    assert "Excel.SaveExcel.Save Instance: WbExcel" in blk
+    assert not any(ln.startswith("Excel.LaunchExcel") for ln in blk)
+    opn = next(i for i, ln in enumerate(lines) if ln.startswith("Excel.LaunchExcel.LaunchAndOpenUnderExistingProcess "
+                                                                 "Path: DetailsFile Visible: False ReadOnly: False"))
+    assert setup < opn < loop
+    cls = lines.index("# 書き込み用に開いていた明細を閉じる（1 件ごとに保存してあるので、保存せずに閉じる）")
+    assert ok < cls and lines[cls + 2] == "Excel.CloseExcel.Close Instance: WbExcel"
     assert "SET WbNote TO $'''%WbNote%（明細の「商談名」と違う：明細は %WbCur%）'''" in blk
     assert "%WbNote%" in next(ln for ln in lines[ok:] if ",成功," in ln)
     got, _ = pad.parse_robin(txt.split("\n# ---------- 元のバッチ定義")[0])
@@ -2198,3 +2217,31 @@ def test_write_back_captures_to_details(tmp_path):
     assert "WbOn" not in p.read_text(encoding="utf-8")
     txt, _ = gen(r"C:\temp\meisai.csv", "n.robin.txt", writeBack=False)
     assert "WbOn" not in txt and "DetRow" not in txt
+
+
+def test_window_size_applied_without_setviewport(tmp_path):
+    """バッチ定義にウィンドウサイズの手順が無くても、変換器の指定（WinW / WinH）を当てる。
+
+    当てないとブラウザーの初期の狭い大きさで開き、Salesforce は検索欄をたたんで
+    アイコンだけにする（実機で、検索の入力画面が開かず待ち続けた）。"""
+    b = load_recording(_RICH)
+    b["setup"] = [s for s in b.get("setup", []) if s.get("type") != "setViewport"]
+    p = tmp_path / "r.robin.txt"
+    pad.write_robin(b, r"C:\temp\d.csv", "番号", str(p), win_w=2580, win_h=1060)
+    txt = p.read_text(encoding="utf-8")
+    lines = txt.split("\n")
+    w = lines.index("# ウィンドウサイズを当てる（バッチ定義に手順が無くても、冒頭の WinW / WinH で）")
+    assert lines[w + 1] == "SET RectBody TO $'''{\"width\": %WinW%, \"height\": %WinH%}'''"
+    assert lines[w + 2].startswith("Web.InvokeWebService.InvokeWebService Url: RectUrl")
+    assert "SET WinW TO 2580" in lines
+    assert pad._lint_robin(lines, log=lambda *_: None) == []
+    # 読み解いても、バッチ定義に setViewport は増えない（元のバッチ定義のまま）
+    got, _ = pad.parse_robin(txt.split("\n# ---------- 元のバッチ定義")[0])
+    assert not any(s["type"] == "setViewport" for s in got["setup"])
+    # 手順があるときは、その手順の位置で 1 回だけ当てる
+    p2 = tmp_path / "r2.robin.txt"
+    pad.write_robin(load_recording(_RICH), r"C:\temp\d.csv", "番号", str(p2))
+    t2 = p2.read_text(encoding="utf-8")
+    if any(s.get("type") == "setViewport" for s in load_recording(_RICH).get("setup", [])):
+        assert "# ウィンドウサイズを当てる（バッチ定義に手順が無くても" not in t2
+        assert t2.count("Url: RectUrl") == 1

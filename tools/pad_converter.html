@@ -2671,6 +2671,42 @@ function robinFrameInHost(path, indent, host) {
     i2 + "SET RowError TO $'''埋め込み画面（" + host + "）を開けませんでした" +
       "（この画面の埋め込み画面: %FrameHosts%／応答 %FindStatus% %FrameStatus%）'''",
     indent + "END"
+  ].concat(robinHostSignin(host, indent));
+}
+
+// 開き直した画面がサインイン画面なら、人にサインインしてもらってから開き直す（_robin_host_signin と同じ）
+function robinHostSignin(host, indent) {
+  var i2 = indent + "    ", i3 = i2 + "    ", i4 = i3 + "    ", i5 = i4 + "    ";
+  var chk = "SET LoginBody TO $'''{\"script\": \"return location.href.indexOf(arguments[0]) >= 0;\", " +
+    "\"args\": [\"/login\"]}'''";
+  var msg = "このブラウザーで " + host + " にサインインしていません。\n\n" +
+    "PAD が開いたブラウザーに出ているサインイン画面で、「安全なサインイン」などから" +
+    "サインインしてください。\nフォルダが表示されたら［OK］を押してください（続きを流します）。";
+  return [
+    indent + "# " + host + " のサインイン画面になっていたら、人にサインインしてもらう（最初の 1 件だけ）",
+    indent + "IF FrameOk = True THEN",
+    i2 + "WAIT 2",
+    i2 + chk,
+    web("ExecUrl", "Post", "LoginBody", "LoginResp", "LoginStatus", i2),
+    i2 + "IF LoginStatus = 200 THEN",
+    i3 + "Variables.ConvertJsonToCustomObject Json: LoginResp CustomObject=> LoginObj",
+    i3 + "IF LoginObj['value'] = True THEN",
+    i4 + "Display.ShowMessageDialog.ShowMessage Title: " + robinStr(host + " へのサインイン") + " Message: " +
+      robinStr(msg) + " Icon: Display.Icon.Information Buttons: Display.Buttons.OK " +
+      "DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> LoginBtn",
+    i4 + "# サインインのあと、同じ画面をもう一度開く",
+    web("GoUrl", "Post", "FrameGo", "FrameResp", "FrameStatus", i4),
+    i4 + "WAIT 2",
+    web("ExecUrl", "Post", "LoginBody", "LoginResp", "LoginStatus", i4),
+    i4 + "IF LoginStatus = 200 THEN",
+    i5 + "Variables.ConvertJsonToCustomObject Json: LoginResp CustomObject=> LoginObj",
+    i5 + "IF LoginObj['value'] = True THEN",
+    i5 + "    SET RowError TO " + robinStr(host + " にサインインしていません（サインイン画面のままでした）"),
+    i5 + "END",
+    i4 + "END",
+    i3 + "END",
+    i2 + "END",
+    indent + "END"
   ];
 }
 
@@ -4213,6 +4249,7 @@ function robinWbSetup(wb, xlsx, idCol, stem) {
              "# " + (wb.overwrite ? "値が入っている欄も上書きする（前の値は結果の理由に残す）"
                                   : "空の欄にだけ書く。値が入っていて違うときは、結果の理由に「明細と違う」と残す"),
              "SET WbOn TO False",
+             "SET WbOpen TO False",
              "SET DetRow TO 0",
              "IF Halt = False THEN",
              i1 + "# 明細ファイルが開かれていたら止める（開いたままだと書き込めず、人の変更とぶつかる）",
@@ -4244,8 +4281,19 @@ function robinWbSetup(wb, xlsx, idCol, stem) {
     out.push(i3 + "# 「" + DETAILS_SHEET + "」シートの 1 行目から、ID と書き込む列の位置を探す",
              i3 + "SET WbIdCol TO 0");
     names.forEach(function (nm, k) { out.push(i3 + "SET WbC" + (k + 1) + " TO 0"); });
-    out.push(i3 + "Excel.LaunchExcel.LaunchAndOpenUnderExistingProcess Path: DetailsFile " +
-               "Visible: False ReadOnly: True UseMachineLocale: False Instance=> WbExcel",
+    out.push(i3 + "# 明細は流し終わるまで開いたままにし、1 件ごとに上書き保存する（開け閉めの時間を省く）",
+             i3 + "SET WbErr TO False",
+             i3 + "Excel.LaunchExcel.LaunchAndOpenUnderExistingProcess Path: DetailsFile " +
+               "Visible: False ReadOnly: False UseMachineLocale: False Instance=> WbExcel");
+    out = out.concat(robinOnError(i3, "WbErr"));
+    out.push(i3 + "IF WbErr THEN",
+             i3 + "    SET Halt TO True",
+             i3 + "    SET HaltReason TO " + robinStr("明細ファイル（%DetailsFile%）を書き込み用に開けませんでした"),
+             i3 + "    SET WbOn TO False",
+             i3 + "ELSE",
+             i3 + "    SET WbOpen TO True",
+             i3 + "END",
+             i3 + "IF WbOpen THEN",
              i3 + "Excel.SetActiveWorksheet.ActivateWorksheetByName Instance: WbExcel " +
                "Name: " + robinStr(DETAILS_SHEET),
              i3 + "LOOP WbHc FROM 1 TO " + WB_MAX_COLS + " STEP 1",
@@ -4260,9 +4308,10 @@ function robinWbSetup(wb, xlsx, idCol, stem) {
                i4 + "END");
     });
     out.push(i3 + "END",
-             i3 + "Excel.CloseExcel.Close Instance: WbExcel",
              i3 + "IF WbIdCol = 0 THEN",
              i3 + "    SET WbOn TO False",
+             i3 + "    Excel.CloseExcel.Close Instance: WbExcel",
+             i3 + "    SET WbOpen TO False",
              robinWbLog("「" + DETAILS_SHEET + "」シートの 1 行目に「" + idCol + "」列が無いので、明細には書き込みません",
                         i3 + "    "),
              i3 + "END");
@@ -4271,6 +4320,7 @@ function robinWbSetup(wb, xlsx, idCol, stem) {
                robinWbLog("明細に「" + nm + "」列が無いので、その値は書き込みません", i3 + "    "),
                i3 + "END");
     });
+    out.push(i3 + "END");
   } else {
     out.push(i3 + "# 書き込み用に明細をもう一度読む（繰り返し中の明細とは別に持つ）",
              i3 + "File.ReadFromCSVFile.ReadCSV CSVFile: DetailsFile Encoding: File.CSVEncoding.UTF8 " +
@@ -4319,15 +4369,8 @@ function robinWbWrite(wb, xlsx, idCol, caps, ind) {
   var out = [ind + "# 読み取った値を明細に書き込む（" + (wb.overwrite ? "上書きする" : "空の欄にだけ") + "）",
              ind + "IF WbOn THEN"];
   if (xlsx) {
-    out.push(i2 + "SET WbErr TO False",
-             i2 + "Excel.LaunchExcel.LaunchAndOpenUnderExistingProcess Path: DetailsFile " +
-               "Visible: False ReadOnly: False UseMachineLocale: False Instance=> WbExcel");
-    out = out.concat(robinOnError(i2, "WbErr"));
-    out.push(i2 + "IF WbErr THEN",
-             i3 + "SET WbNote TO " + robinStr("%WbNote%（明細を開けず、書き込めませんでした）"),
-             i2 + "ELSE",
-             i3 + "Excel.SetActiveWorksheet.ActivateWorksheetByName Instance: WbExcel " +
-               "Name: " + robinStr(DETAILS_SHEET),
+    i2 = ind; i3 = ind + "    "; i4 = ind + "        "; i5 = ind + "            ";
+    out.push(i3 + "SET WbDirty TO False",
              i3 + "# 1 行目が列名なので、明細の n 件目は n+1 行目。その行の ID が今の件かを確かめてから書く",
              i3 + "SET WbRowNo TO DetRow + 1",
              i3 + "Excel.ReadFromExcel.ReadCell Instance: WbExcel StartColumn: WbIdCol StartRow: WbRowNo " +
@@ -4342,17 +4385,18 @@ function robinWbWrite(wb, xlsx, idCol, caps, ind) {
                  "GetCellContentsMode: Excel.GetCellContentsMode.FormattedTextValues CellValue=> WbCur");
       out = out.concat(wbDecide(nm, cap, i5,
         "Excel.WriteToExcel.WriteCell Instance: WbExcel Value: $'''\\'%" + cap + "%''' Column: WbC" + (k + 1) +
-        " Row: WbRowNo", wb.overwrite, false));
+        " Row: WbRowNo", wb.overwrite, true));
       out.push(i4 + "END");
     });
     out.push(i3 + "END",
-             i3 + "SET WbErr TO False",
-             i3 + "Excel.CloseExcel.CloseAndSave Instance: WbExcel");
-    out = out.concat(robinOnError(i3, "WbErr"));
-    out.push(i3 + "IF WbErr THEN",
-             i3 + "    SET WbNote TO " + robinStr("%WbNote%（明細を保存できませんでした）"),
-             i3 + "END",
-             i2 + "END");
+             i3 + "IF WbDirty THEN",
+             i4 + "SET WbErr TO False",
+             i4 + "Excel.SaveExcel.Save Instance: WbExcel");
+    out = out.concat(robinOnError(i4, "WbErr"));
+    out.push(i4 + "IF WbErr THEN",
+             i4 + "    SET WbNote TO " + robinStr("%WbNote%（明細を保存できませんでした）"),
+             i4 + "END",
+             i3 + "END");
   } else {
     out.push(i2 + "SET WbIdx TO DetRow - 1",
              i2 + "SET WbDirty TO False",
@@ -5444,6 +5488,12 @@ function buildRobin(batch, opt) {
   // 始めてもらえば、録画にはメニュー移動だけが入り、資格情報は現れない。
   // 起点が分かりにくいサイトでは、人に「起点まで進んでください」と言うより
   // 機械が辿るほうが確実で、説明も要らない。
+  if (!setup.some(function (x) { return x.type === "setViewport"; })) {
+    // バッチ定義にウィンドウサイズの手順が無くても、変換器の指定（WinW / WinH）を当てる
+    A("# ウィンドウサイズを当てる（バッチ定義に手順が無くても、冒頭の WinW / WinH で）");
+    A("SET RectBody TO $'''{\"width\": %WinW%, \"height\": %WinH%}'''");
+    A(web("RectUrl", "Post", "RectBody", "RectResp", "RectStatus"));
+  }
   var n = 0;
   for (var i2 = 0; i2 < setup.length; i2++) {
     var st = setup[i2], t2 = st.type;
@@ -5849,6 +5899,14 @@ function buildRobin(batch, opt) {
   A(ind1 + "END");
   A("END");
   A("");
+  if (wb && xlsx) {
+    A("# 書き込み用に開いていた明細を閉じる（1 件ごとに保存してあるので、保存せずに閉じる）");
+    A("IF WbOpen THEN");
+    A("    Excel.CloseExcel.Close Instance: WbExcel");
+    A("    SET WbOpen TO False");
+    A("END");
+    A("");
+  }
 
   if (teardown.length) {
     A("# ================= 後処理（batch の teardown）=================");
