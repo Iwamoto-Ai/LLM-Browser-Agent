@@ -4753,6 +4753,13 @@ def write_robin(batch: dict, details_path: str, id_col: str, path: str,
     # 始めてもらえば、録画にはメニュー移動だけが入り、資格情報は現れない。
     # 起点が分かりにくいサイトでは、人に「起点まで進んでください」と言うより
     # 機械が辿るほうが確実で、説明も要らない。
+    if not any(st.get("type") == "setViewport" for st in setup):
+        # バッチ定義にウィンドウサイズの手順が無くても、変換器の指定（WinW / WinH）を当てる。
+        # 当てないとブラウザーの初期の狭い大きさで開き、Salesforce は検索欄をたたんで
+        # アイコンだけにする（実機で、検索の入力画面が開かず待ち続けた）
+        A("# ウィンドウサイズを当てる（バッチ定義に手順が無くても、冒頭の WinW / WinH で）")
+        A("SET RectBody TO $'''{\"width\": %WinW%, \"height\": %WinH%}'''")
+        A(_web("RectUrl", "Post", "RectBody", "RectResp", "RectStatus"))
     n = 0
     for st in setup:
         t_ = st.get("type")

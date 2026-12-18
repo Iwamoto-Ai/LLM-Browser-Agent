@@ -2198,3 +2198,31 @@ def test_write_back_captures_to_details(tmp_path):
     assert "WbOn" not in p.read_text(encoding="utf-8")
     txt, _ = gen(r"C:\temp\meisai.csv", "n.robin.txt", writeBack=False)
     assert "WbOn" not in txt and "DetRow" not in txt
+
+
+def test_window_size_applied_without_setviewport(tmp_path):
+    """バッチ定義にウィンドウサイズの手順が無くても、変換器の指定（WinW / WinH）を当てる。
+
+    当てないとブラウザーの初期の狭い大きさで開き、Salesforce は検索欄をたたんで
+    アイコンだけにする（実機で、検索の入力画面が開かず待ち続けた）。"""
+    b = load_recording(_RICH)
+    b["setup"] = [s for s in b.get("setup", []) if s.get("type") != "setViewport"]
+    p = tmp_path / "r.robin.txt"
+    pad.write_robin(b, r"C:\temp\d.csv", "番号", str(p), win_w=2580, win_h=1060)
+    txt = p.read_text(encoding="utf-8")
+    lines = txt.split("\n")
+    w = lines.index("# ウィンドウサイズを当てる（バッチ定義に手順が無くても、冒頭の WinW / WinH で）")
+    assert lines[w + 1] == "SET RectBody TO $'''{\"width\": %WinW%, \"height\": %WinH%}'''"
+    assert lines[w + 2].startswith("Web.InvokeWebService.InvokeWebService Url: RectUrl")
+    assert "SET WinW TO 2580" in lines
+    assert pad._lint_robin(lines, log=lambda *_: None) == []
+    # 読み解いても、バッチ定義に setViewport は増えない（元のバッチ定義のまま）
+    got, _ = pad.parse_robin(txt.split("\n# ---------- 元のバッチ定義")[0])
+    assert not any(s["type"] == "setViewport" for s in got["setup"])
+    # 手順があるときは、その手順の位置で 1 回だけ当てる
+    p2 = tmp_path / "r2.robin.txt"
+    pad.write_robin(load_recording(_RICH), r"C:\temp\d.csv", "番号", str(p2))
+    t2 = p2.read_text(encoding="utf-8")
+    if any(s.get("type") == "setViewport" for s in load_recording(_RICH).get("setup", [])):
+        assert "# ウィンドウサイズを当てる（バッチ定義に手順が無くても" not in t2
+        assert t2.count("Url: RectUrl") == 1

@@ -5444,6 +5444,12 @@ function buildRobin(batch, opt) {
   // 始めてもらえば、録画にはメニュー移動だけが入り、資格情報は現れない。
   // 起点が分かりにくいサイトでは、人に「起点まで進んでください」と言うより
   // 機械が辿るほうが確実で、説明も要らない。
+  if (!setup.some(function (x) { return x.type === "setViewport"; })) {
+    // バッチ定義にウィンドウサイズの手順が無くても、変換器の指定（WinW / WinH）を当てる
+    A("# ウィンドウサイズを当てる（バッチ定義に手順が無くても、冒頭の WinW / WinH で）");
+    A("SET RectBody TO $'''{\"width\": %WinW%, \"height\": %WinH%}'''");
+    A(web("RectUrl", "Post", "RectBody", "RectResp", "RectStatus"));
+  }
   var n = 0;
   for (var i2 = 0; i2 < setup.length; i2++) {
     var st = setup[i2], t2 = st.type;
